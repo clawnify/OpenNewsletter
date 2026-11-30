@@ -1444,6 +1444,8 @@ app.get("/widget.js", async (c) => {
 
   const js = `(function(){
   var ORIGIN=${JSON.stringify(origin)},LABEL=${JSON.stringify(label)};
+  // currentScript is null by the time DOMContentLoaded calls init.
+  var script=document.currentScript;
   function mount(host){
     var wrap=document.createElement('div');
     wrap.style.cssText='font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center';
@@ -1482,8 +1484,7 @@ app.get("/widget.js", async (c) => {
   function init(){
     var hosts=document.querySelectorAll('[data-newsletter-subscribe]');
     if(hosts.length){for(var i=0;i<hosts.length;i++)mount(hosts[i]);return;}
-    var s=document.currentScript;
-    if(s&&s.parentNode){var d=document.createElement('div');s.parentNode.insertBefore(d,s.nextSibling);mount(d);}
+    if(script&&script.parentNode){var d=document.createElement('div');script.parentNode.insertBefore(d,script.nextSibling);mount(d);}
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })();`;
