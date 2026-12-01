@@ -15,6 +15,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MailTitle } from "./mail-title";
+import { Switch } from "@/components/ui/switch";
 
 // The automations (flows) screens. A flow is a short chain a contact walks once
 // when they subscribe, or when another system posts an event naming them (with
@@ -348,6 +349,11 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
     catch (e) { setError((e as Error).message); }
   };
 
+  const setSenderFromEvent = async (on: boolean) => {
+    try { await api("PATCH", `/api/flows/${id}`, { sender_from_event: on }); await load(); }
+    catch (e) { setError((e as Error).message); }
+  };
+
   const setAudience = async (audience_id: string) => {
     try { await api("PATCH", `/api/flows/${id}`, { audience_id }); await load(); }
     catch (e) { setError((e as Error).message); }
@@ -399,6 +405,7 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
   const listName = audiences.find((a) => a.id === audienceId)?.name;
   const isEvent = flow.trigger_type === "api_event";
   const eventName = parse<{ event?: string }>(flow.trigger_config, {}).event ?? "";
+  const senderFromEvent = !!parse<{ sender_from_event?: boolean }>(flow.trigger_config, {}).sender_from_event;
 
   // When each email goes out, counted from entry (Klaviyo's "Day N" under a step).
   let elapsed = 0;
@@ -491,6 +498,24 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
                 <Input key={eventName} defaultValue={eventName} aria-label="Event name" className="h-8 text-xs"
                   onBlur={(e) => setEvent(e.currentTarget.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+              ) : null}
+              {isEvent ? (
+                <label className="flex items-start gap-2 py-1">
+                  <Switch
+                    checked={senderFromEvent}
+                    disabled={!editable}
+                    onCheckedChange={setSenderFromEvent}
+                    aria-label="The event chooses the sender"
+                  />
+                  <span>
+                    <span className="font-medium text-foreground">The event chooses the sender</span>
+                    <span className="block">
+                      {senderFromEvent
+                        ? "Each event names who its email is from (an address on a verified domain) and where replies go. Without one, Settings' sender is used."
+                        : "Every email goes out from Settings' sender."}
+                    </span>
+                  </span>
+                </label>
               ) : null}
               <div className="[overflow-wrap:anywhere]">
                 {isEvent

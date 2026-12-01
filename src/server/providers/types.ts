@@ -22,6 +22,8 @@ export interface SendEmailInput {
   html: string;
   headers?: Record<string, string>;
   idempotencyKey?: string;
+  /** Where replies go, when not the From address. */
+  replyTo?: string;
 }
 
 /** One message of a batch: its own body, because the footer's unsubscribe link identifies this recipient. */

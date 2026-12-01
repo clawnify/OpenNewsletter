@@ -228,6 +228,12 @@ curl -X POST https://<your-app>/api/events \
 The route isn't public: send it with the same credentials as any other call to
 the app's API.
 
+- **The event can name the sender**, once you turn on *The event chooses the
+  sender* on the automation: add `"sender": { "name": "Pedro", "email":
+  "pedro@yourdomain.com", "reply_to": "pedro@yourdomain.com" }`. The address
+  must be on a domain verified with your email provider; without `sender`, the
+  email goes out from Settings' sender. Useful when each email should come
+  from someone different, such as each customer's own account manager.
 - **Only existing subscribers enter.** The contact must already be subscribed
   to the automation's list. An event never creates or subscribes anyone; an
   unknown, pending, unsubscribed or bounced address is skipped, and the

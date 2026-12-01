@@ -130,6 +130,12 @@ export interface EventTrigger {
   audience_id?: string | null;
   /** The event name a caller posts, e.g. "monthly_ideas". */
   event?: string;
+  /**
+   * The event may name who the email is from (`sender` on POST /api/events),
+   * on a domain verified with the provider. Off unless the operator turns it
+   * on: whoever can post events could otherwise choose the From line.
+   */
+  sender_from_event?: boolean;
 }
 
 /** What an event name may be: letters, digits, `_ . : -`, up to 100 characters. */
@@ -147,6 +153,15 @@ export interface EnrollmentEvent {
   id?: string;
   name: string;
   data: Record<string, unknown>;
+  /** Who the email is from, when the automation lets the event say. */
+  sender?: EventSender;
+}
+
+/** A From line an event chose: a display name, an address on a verified domain, and where replies go. */
+export interface EventSender {
+  name: string;
+  email: string;
+  reply_to?: string;
 }
 
 /**
@@ -194,6 +209,8 @@ export interface FlowDeps {
     idempotencyKey: string;
     /** The event's data, for an enrollment an event started; undefined otherwise. */
     data?: Record<string, unknown>;
+    /** The sender the event named, when its automation allows that; else Settings' sender. */
+    sender?: EventSender;
   }) => Promise<SendResult>;
 }
 
@@ -350,6 +367,23 @@ export async function setTriggerAudience(flowId: string, audienceId: string): Pr
   const trig = parseConfig<SubscribedTrigger>(flow.trigger_config) ?? {};
   await run(`UPDATE flows SET trigger_config = ?, updated_at = ? WHERE id = ?`, [
     JSON.stringify({ ...trig, audience_id: audienceId }),
+    now(),
+    flowId,
+  ]);
+}
+
+/** Whether an `api_event` flow lets its events name the sender. */
+export function senderFromEvent(flow: Pick<Flow, "trigger_config">): boolean {
+  return !!(parseConfig<EventTrigger>(flow.trigger_config) ?? {}).sender_from_event;
+}
+
+/** Let an `api_event` flow's events name the sender, or stop them, keeping its other trigger settings. */
+export async function setTriggerSenderFromEvent(flowId: string, on: boolean): Promise<void> {
+  const flow = await getFlow(flowId);
+  if (!flow) return;
+  const trig = parseConfig<EventTrigger>(flow.trigger_config) ?? {};
+  await run(`UPDATE flows SET trigger_config = ?, updated_at = ? WHERE id = ?`, [
+    JSON.stringify({ ...trig, sender_from_event: on }),
     now(),
     flowId,
   ]);
@@ -705,7 +739,7 @@ export async function enrollOnEvent(
     first_name: contact.first_name ?? "",
     last_name: contact.last_name ?? "",
     email: contact.email,
-    event: { ...(event.id ? { id: event.id } : {}), name: event.name, data: event.data },
+    event: { ...(event.id ? { id: event.id } : {}), name: event.name, data: event.data, ...(event.sender ? { sender: event.sender } : {}) },
   };
   return enrollOne(flow, contact.id, payload, event.id ?? null, nowMs, deps);
 }
@@ -880,7 +914,7 @@ export async function runWake(enrollmentId: string, wakeSeq: number, deps: FlowD
           const to: MergeSnapshot = { first_name: contact.first_name, last_name: contact.last_name, email: contact.email || merge.email };
           // One stable key across every attempt at this step, so a retry after
           // a lost response dedupes at the provider instead of mailing twice.
-          const res = await deps.send({ mailId: cfg.mail_id, contactId: enr.contact_id, contact: to, idempotencyKey: `flow-${enr.id}-${step.id}`, data });
+          const res = await deps.send({ mailId: cfg.mail_id, contactId: enr.contact_id, contact: to, idempotencyKey: `flow-${enr.id}-${step.id}`, data, sender: merge.event?.sender });
           if (!res.ok && res.exit) {
             // Retrying can't fill what the event never sent, and the next email
             // was written to follow this one: this person leaves the flow.

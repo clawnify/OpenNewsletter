@@ -18,7 +18,7 @@ const { readFileSync } = process.getBuiltinModule("node:fs");
 
 let db: any;
 let env: Record<string, unknown>;
-let sent: { to: string; subject: string; html: string }[];
+let sent: { to: string; subject: string; html: string; from?: string; reply_to?: string }[];
 beforeEach(async () => {
   vi.resetModules();
   app = (await import("./index")).default;
@@ -42,7 +42,7 @@ beforeEach(async () => {
     const url = new URL(String(input));
     if (url.pathname === "/emails") {
       const b = JSON.parse(String(init?.body));
-      sent.push({ to: Array.isArray(b.to) ? b.to[0] : b.to, subject: b.subject, html: b.html });
+      sent.push({ to: Array.isArray(b.to) ? b.to[0] : b.to, subject: b.subject, html: b.html, from: b.from, reply_to: b.reply_to });
       return Response.json({ id: `msg_${sent.length}` });
     }
     if (url.pathname === "/domains") return Response.json({ data: [{ id: "dom_1", name: "example.com", status: "verified" }] });
@@ -352,5 +352,56 @@ describe("previewing an event automation's email", () => {
     const html = await (await call("GET", `/api/mails/${mailId}/preview`)).text();
     expect(html).toContain("&lt;title&gt;");
     expect(html).toContain("Your &lt;month&gt; ideas, Alex");
+  });
+});
+
+describe("an event that names its sender", () => {
+  const SENDER = { name: "Pedro, Acme's agent", email: "pedro@example.com", reply_to: "pedro-inbox@example.com" };
+  const data = { month: "December", ideas: IDEAS };
+
+  it("is refused unless the automation lets the event choose the sender", async () => {
+    const { flowId } = await eventFlow();
+    const res = await post({ email: "ana@example.com", event: "monthly_ideas", data, sender: SENDER });
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ error: "sender_not_allowed", flow_ids: [flowId] });
+    expect(enrollments()).toHaveLength(0);
+  });
+
+  it("goes out from that sender, with replies to its reply-to, once the automation allows it", async () => {
+    const { flowId } = await eventFlow();
+    expect((await call("PATCH", `/api/flows/${flowId}`, { sender_from_event: true })).status).toBe(200);
+    const res = await post({ id: "e1", email: "ana@example.com", event: "monthly_ideas", data, sender: SENDER });
+    expect(res.status).toBe(200);
+    await drainWakes();
+    expect(sent).toHaveLength(1);
+    // Quoted, so the comma in the name can't split the header.
+    expect(sent[0].from).toBe('"Pedro, Acme\'s agent" <pedro@example.com>');
+    expect(sent[0].reply_to).toBe("pedro-inbox@example.com");
+  });
+
+  it("without a sender, the same automation still sends from Settings", async () => {
+    const { flowId } = await eventFlow();
+    await call("PATCH", `/api/flows/${flowId}`, { sender_from_event: true });
+    expect((await post({ email: "ana@example.com", event: "monthly_ideas", data })).status).toBe(200);
+    await drainWakes();
+    expect(sent[0].from).toBe("Pub <news@example.com>");
+    expect(sent[0].reply_to).toBeUndefined();
+  });
+
+  it("must be on a domain verified with the provider, and well formed", async () => {
+    const { flowId } = await eventFlow();
+    await call("PATCH", `/api/flows/${flowId}`, { sender_from_event: true });
+    const other = await post({ email: "ana@example.com", event: "monthly_ideas", data, sender: { ...SENDER, email: "pedro@elsewhere.com" } });
+    expect(other.status).toBe(422);
+    expect(await other.json()).toMatchObject({ error: "unverified_sender_domain", domain: "elsewhere.com" });
+    for (const bad of [{ ...SENDER, name: "Evil\r\nBcc: x@y.z" }, { ...SENDER, name: "<x>" }, { ...SENDER, email: "nope" }, { ...SENDER, reply_to: "nope" }, "pedro@example.com"]) {
+      expect((await post({ email: "ana@example.com", event: "monthly_ideas", data, sender: bad })).status).toBe(400);
+    }
+    expect(enrollments()).toHaveLength(0);
+  });
+
+  it("can only be allowed on an automation an event starts", async () => {
+    const flow = await (await call("POST", "/api/flows", { audience_id: "aud_a" })).json();
+    expect((await call("PATCH", `/api/flows/${flow.id}`, { sender_from_event: true })).status).toBe(400);
   });
 });

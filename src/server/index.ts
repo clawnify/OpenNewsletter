@@ -966,6 +966,41 @@ function provider(c: any) {
 // is driven from here.
 
 /** The outside-world dependencies the flow engine needs. */
+/** "Name <address>", the display name quoted so a comma or a dot in it can't split the header. */
+function formatSender(s: flows.EventSender): string {
+  return `"${s.name.replace(/["\\]/g, "")}" <${s.email}>`;
+}
+
+const EMAIL_RE = /^[^\s@<>"(),;:]+@[^\s@<>"(),;:]+\.[^\s@<>"(),;:]+$/;
+
+/** An event's `sender`, checked for shape: a name without line breaks or brackets, and real addresses. */
+export function parseEventSender(raw: unknown): flows.EventSender | string {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "sender must be an object: { name, email, reply_to? }.";
+  const r = raw as Record<string, unknown>;
+  const name = typeof r.name === "string" ? r.name.trim() : "";
+  const email = typeof r.email === "string" ? r.email.trim().toLowerCase() : "";
+  const replyTo = typeof r.reply_to === "string" ? r.reply_to.trim().toLowerCase() : undefined;
+  if (!name || name.length > 100 || /[\r\n<>]/.test(name)) return "sender.name is a display name of up to 100 characters, without line breaks or angle brackets.";
+  if (!EMAIL_RE.test(email) || email.length > 254) return "sender.email must be an email address.";
+  if (r.reply_to !== undefined && (!replyTo || !EMAIL_RE.test(replyTo) || replyTo.length > 254)) return "sender.reply_to, when sent, must be an email address.";
+  return { name, email, ...(replyTo ? { reply_to: replyTo } : {}) };
+}
+
+/**
+ * The provider's verified sending domains, read at most once a minute per
+ * isolate: an event carrying a sender is checked against them, and a burst of
+ * events must not become a burst of provider calls (Resend allows a few a second).
+ */
+let domainCache: { at: number; names: string[] } | null = null;
+async function verifiedDomains(c: any): Promise<string[] | null> {
+  if (domainCache && Date.now() - domainCache.at < 60_000) return domainCache.names;
+  const p = await provider(c);
+  if (!p) return null;
+  const names = (await p.listDomains()).filter((d) => d.status === "verified").map((d) => d.name.toLowerCase());
+  domainCache = { at: Date.now(), names };
+  return names;
+}
+
 function flowDeps(c: any): flows.FlowDeps {
   const origin = new URL(c.req.url).origin;
   return {
@@ -986,7 +1021,7 @@ function flowDeps(c: any): flows.FlowDeps {
         return false;
       }
     },
-    send: async ({ mailId, contactId, contact, idempotencyKey, data }) => {
+    send: async ({ mailId, contactId, contact, idempotencyKey, data, sender }) => {
       const p = await provider(c);
       if (!p) return { ok: false, error: "No email provider connected." };
       const row = await get<any>("SELECT * FROM mails WHERE id = ?", [mailId]);
@@ -996,7 +1031,9 @@ function flowDeps(c: any): flows.FlowDeps {
       const unready = flowEmailContentIssue(row);
       if (unready) return { ok: false, skip: true, error: `Not ready: ${unready}` };
       const s = await getSettings();
-      const from = fromAddress(s);
+      // The event's sender, when its automation lets the event name one
+      // (checked against the verified domains when the event arrived).
+      const from = sender ? formatSender(sender) : fromAddress(s);
       if (!from) return { ok: false, error: "No sender configured." };
       const mail = parseMail(row);
       const merge: MergeValues = { first_name: contact.first_name ?? "", last_name: contact.last_name ?? "", email: contact.email };
@@ -1037,6 +1074,7 @@ function flowDeps(c: any): flows.FlowDeps {
           html,
           idempotencyKey,
           headers: { "List-Unsubscribe": `<${unsubscribeUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
+          ...(sender?.reply_to ? { replyTo: sender.reply_to } : {}),
         });
         return { ok: true, id: r.id };
       } catch (e: any) {
@@ -2083,7 +2121,12 @@ app.patch("/api/flows/:id", async (c) => {
   const id = c.req.param("id");
   const flow = await flows.getFlow(id);
   if (!flow) return c.json({ error: "Not found" }, 404);
-  const { name, audience_id, event } = await c.req.json<{ name?: string; audience_id?: string; event?: string }>();
+  const { name, audience_id, event, sender_from_event } = await c.req.json<{ name?: string; audience_id?: string; event?: string; sender_from_event?: boolean }>();
+  if (sender_from_event !== undefined) {
+    if (flow.trigger_type !== "api_event") return c.json({ error: "Only an automation started by an event can take its sender from the event." }, 400);
+    if (typeof sender_from_event !== "boolean") return c.json({ error: "sender_from_event is true or false." }, 400);
+    await flows.setTriggerSenderFromEvent(id, sender_from_event);
+  }
   if (event !== undefined) {
     if (flow.trigger_type !== "api_event") return c.json({ error: "Only an automation started by an event has an event name." }, 400);
     if (typeof event !== "string" || !flows.EVENT_NAME_RE.test(event.trim())) return c.json({ error: EVENT_NAME_HELP }, 400);
@@ -2302,9 +2345,34 @@ app.post("/api/events", async (c) => {
   if (b.id !== undefined && (!id || id.length > 200)) return c.json({ error: "id, when sent, is a non-empty string of up to 200 characters." }, 400);
   if (b.data !== undefined && b.data !== null && !isObject(b.data)) return c.json({ error: `data must be an object. ${EVENT_USAGE}` }, 400);
   const data = (b.data ?? {}) as Record<string, unknown>;
+  let sender: flows.EventSender | undefined;
+  if (b.sender !== undefined && b.sender !== null) {
+    const parsed = parseEventSender(b.sender);
+    if (typeof parsed === "string") return c.json({ error: `${parsed} ${EVENT_USAGE}` }, 400);
+    sender = parsed;
+  }
 
   const listening = await flows.eventFlows(event);
   if (!listening.length) return c.json({ event, flows: [], note: `No automation that is on listens for "${event}".` });
+
+  if (sender) {
+    // Every automation that would send must allow it: a sender is a From line
+    // the event chooses, so an automation that didn't opt in refuses the event.
+    const closed = listening.filter((f) => !flows.senderFromEvent(f));
+    if (closed.length) {
+      return c.json({
+        error: "sender_not_allowed",
+        flow_ids: closed.map((f) => f.id),
+        hint: "Turn on \"The event chooses the sender\" on these automations, or post without sender to use Settings' sender.",
+      }, 422);
+    }
+    const domains = await verifiedDomains(c);
+    const domain = sender.email.slice(sender.email.lastIndexOf("@") + 1);
+    if (!domains) return c.json({ error: "No email provider connected, so a sender can't be checked." }, 422);
+    if (!domains.includes(domain)) {
+      return c.json({ error: "unverified_sender_domain", domain, hint: `Verify ${domain} with your email provider, or use an address on a verified domain.` }, 422);
+    }
+  }
 
   // Check every automation first, enroll after: data that can't fill one of
   // them refuses the whole event, so no automation gets half of it.
@@ -2360,7 +2428,7 @@ app.post("/api/events", async (c) => {
   const deps = flowDeps(c);
   const results = [];
   for (const { flow, contact } of plans) {
-    const r = await flows.enrollOnEvent(flow, contact, { id, name: event, data }, deps);
+    const r = await flows.enrollOnEvent(flow, contact, { id, name: event, data, ...(sender ? { sender } : {}) }, deps);
     results.push(
       "id" in r
         ? { flow_id: flow.id, flow_name: flow.name, result: "enrolled" as const, enrollment_id: r.id }

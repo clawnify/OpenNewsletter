@@ -75,7 +75,14 @@ export class ResendProvider implements EmailProvider {
     const r = await this.req<{ id: string }>(
       "POST",
       "/emails",
-      { from: input.from, to: [input.to], subject: input.subject, html: input.html, headers: input.headers },
+      {
+        from: input.from,
+        to: [input.to],
+        subject: input.subject,
+        html: input.html,
+        headers: input.headers,
+        ...(input.replyTo ? { reply_to: input.replyTo } : {}),
+      },
       input.idempotencyKey,
     );
     return { id: r.id };

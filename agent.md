@@ -43,6 +43,6 @@ Markdown for `set_content` / `add_block`: `# Title`, `## Section`, paragraphs se
 ## Never on your own
 
 - **Sending.** `POST /api/mails/:id/send` mails the whole list, and `scheduled_at` schedules it. Only when the user explicitly asks in this chat, and say who it goes to. For a check, `POST /api/mails/:id/test` with `{ "to": "<their address>" }`.
-- **Events.** `POST /api/events` starts every automation listening for that event for a real subscriber, and they get its emails. Only when the user explicitly asks.
+- **Events.** `POST /api/events` starts every automation listening for that event for a real subscriber, and they get its emails. Only when the user explicitly asks. An event may carry `sender: { name, email, reply_to? }` only on an automation where the user turned on "The event chooses the sender", and only on a verified domain.
 - **Automation emails** (a mail whose `flow` is set) go to each subscriber when they reach their step. Edit them like any issue; they can't be sent to a list, and an email added to a live automation stays a draft until the user sets it live in Automations.
 - **Consent.** Never set anyone's status to subscribed for them: only their own confirmation does that.
