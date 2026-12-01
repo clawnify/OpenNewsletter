@@ -5,6 +5,7 @@ import type { Mail } from "../../shared/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { isLate, statusTone, whenLabel } from "../lib/status";
+import { MailTitle } from "./mail-title";
 
 export function MailsView({ openMail }: { openMail: (id: number) => void }) {
   const { mails, templates, createMail, deleteMail, setError } = useStore();
@@ -84,7 +85,7 @@ function MailRow({ mail, onOpen, onDelete }: { mail: Mail; onOpen: () => void; o
   return (
     <li className="flex items-center gap-3 px-4 py-3 hover:bg-muted">
       <button className="min-w-0 flex-1 text-left" onClick={onOpen}>
-        <div className="truncate font-medium">{mail.title || "Untitled"}</div>
+        <div className="truncate font-medium"><MailTitle title={mail.title} /></div>
         <div className="truncate text-xs text-muted-foreground">
           {mail.segment === "inactive" ? "To inactive subscribers · " : ""}
           {mail.subtitle || mail.eyebrow}

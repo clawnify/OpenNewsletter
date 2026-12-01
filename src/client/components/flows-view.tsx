@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { MailTitle } from "./mail-title";
 
 // The automations (flows) screens. A flow is a short chain a contact walks once
 // when they subscribe, or when another system posts an event naming them (with
@@ -491,7 +492,7 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
                   onBlur={(e) => setEvent(e.currentTarget.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
               ) : null}
-              <div>
+              <div className="[overflow-wrap:anywhere]">
                 {isEvent
                   ? <>Another system starts it: <code>POST /api/events</code> with this name, a subscriber's email and the data the emails use (<code>GET /api/flows/{flow.id}/fields</code> lists it). Each event is a new journey. </>
                   : flow.reentry === "none" ? "Each person enters once, when they confirm. " : ""}
@@ -578,7 +579,7 @@ function RemoveStepDialog({ step, waiting, title, onCancel, onConfirm }: {
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{isEmail ? `Remove “${title}”?` : "Remove this wait?"}</DialogTitle>
+          <DialogTitle>{isEmail ? <>Remove “<MailTitle title={title} fallback="Untitled email" />”?</> : "Remove this wait?"}</DialogTitle>
           <DialogDescription>
             {isEmail ? "The email is deleted with the step. " : "People reaching this point go straight on to the next step. "}
             {waiting > 0 ? `${waiting} ${waiting === 1 ? "person is" : "people are"} waiting here and will move on to the next step.` : ""}
@@ -635,7 +636,7 @@ function StepBlock({
           <span className="grid size-8 shrink-0 place-items-center rounded-[0.55rem] bg-info-tint text-info"><Mail size={15} /></span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <div className="min-w-0 flex-1 truncate text-sm font-medium">{mailTitle}</div>
+              <div className="min-w-0 flex-1 truncate text-sm font-medium"><MailTitle title={mailTitle} fallback="Untitled email" /></div>
               {draft ? <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[0.7rem] font-medium text-muted-foreground">Draft</span> : null}
               {menu}
             </div>
