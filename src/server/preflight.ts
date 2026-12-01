@@ -225,7 +225,7 @@ export function imagesCheck(html: string): Check {
  * block; src/server/event-data.ts). Only an automation started by an event
  * has that data, so sent to a list every reader would get the raw tags.
  */
-export function variablesCheck(names: string[]): Check {
+export function variablesCheck(names: string[], problems: string[] = []): Check {
   const shown = names.slice(0, 5).join(", ") + (names.length > 5 ? ` and ${names.length - 5} more` : "");
   return {
     id: "variables",
@@ -233,6 +233,7 @@ export function variablesCheck(names: string[]): Check {
     title: "Per-recipient data",
     detail:
       `This email uses per-recipient data (${shown}), which only an automation started by an event fills. ` +
-      "Sent to a list, every reader would see the raw tags, so it can't be sent as an issue. Remove them, or use it in an event automation.",
+      "Sent to a list, every reader would see the raw tags, so it can't be sent as an issue. Remove them, or use it in an event automation." +
+      (problems.length ? ` Also: ${problems.join(" ")}` : ""),
   };
 }

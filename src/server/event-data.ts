@@ -17,6 +17,12 @@
  *
  * The subject goes through the same pass as text: escaped into HTML, filled,
  * and turned back into one plain line.
+ *
+ * The reader's own values (`{{contact.*}}`) follow merge.ts's link rule: one
+ * may not start a link or image target, or a subscriber would choose where the
+ * link goes. linkProblems finds that on the rendered email, and every path
+ * that would send it (turn-on, the event check, a send) refuses it. The
+ * event's own data comes from the authenticated caller and may.
  */
 import { collectFields, fillTemplate, type Field } from "../shared/variables";
 import { fillSubject, type MergeValues } from "../shared/merge";
@@ -99,9 +105,32 @@ export function dataValues(data: Record<string, unknown>, reader: MergeValues): 
   return { ...data, contact: { first_name: reader.first_name || "", last_name: reader.last_name || "", email: reader.email || "" } };
 }
 
-/** Every variable the emails use, `contact` included, plus malformed syntax worth naming. */
+/**
+ * A reader's value at the very start of a link or image target: the attribute
+ * positions merge.ts refuses for merge tags (markdown links are `href` by now).
+ * After a fixed prefix (`https://example.com/?e={{contact.email}}`) it's fine.
+ */
+const CONTACT_LINK = /\b(href|src)\s*=\s*["']?\s*\{\{\s*((?:@root\.)?contact(?:\.[A-Za-z_][\w-]*)*)\s*\}\}/gi;
+
+/** Reader values that would choose where a link goes, as messages naming the fix. */
+export function linkProblems(emails: Prepared[]): string[] {
+  const out = new Set<string>();
+  for (const p of emails) {
+    for (const m of p.html.matchAll(CONTACT_LINK)) {
+      out.add(
+        `{{${m[2]}}} starts a link (${m[1].toLowerCase()}), so a subscriber's own value would choose where it goes. ` +
+          `Start the link with a fixed address and put the value after it (https://example.com/?email={{contact.email}}), ` +
+          `or show the value as text with a merge tag such as {{first_name}}.`,
+      );
+    }
+  }
+  return [...out];
+}
+
+/** Every variable the emails use, `contact` included, plus malformed syntax and unsafe links worth naming. */
 export function usedFields(emails: Prepared[]): { fields: Field[]; problems: string[] } {
-  return collectFields(emails.flatMap((p) => [p.subject, p.html]));
+  const r = collectFields(emails.flatMap((p) => [p.subject, p.html]));
+  return { fields: r.fields, problems: [...r.problems, ...linkProblems(emails)] };
 }
 
 /**

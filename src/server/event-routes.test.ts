@@ -270,6 +270,52 @@ describe("at send time", () => {
   });
 });
 
+describe("a reader's value starting a link", () => {
+  const UNSAFE = { id: "x", type: "button", text: "Mine", href: "{{contact.email}}", align: "left" };
+
+  it("can't be turned on, and a fixed prefix fixes it", async () => {
+    await call("PUT", "/api/settings", { from_name: "Pub", from_email: "news@example.com" });
+    const flow = await (await call("POST", "/api/flows", { trigger: "api_event", event: "monthly_ideas", audience_id: "aud_a" })).json();
+    await call("POST", `/api/flows/${flow.id}/steps`, { after: null, kind: "email" });
+    const detail = await (await call("GET", `/api/flows/${flow.id}`)).json();
+    const mailId = JSON.parse(detail.steps.find((s: any) => s.kind === "email").config).mail_id;
+    await call("PUT", `/api/mails/${mailId}`, { blocks: [...CARD, UNSAFE] });
+    const on = await call("POST", `/api/flows/${flow.id}/status`, { status: "live" });
+    expect(on.status).toBe(400);
+    expect((await on.json()).issues[0].message).toContain("{{contact.email}} starts a link (href)");
+    expect((await (await call("GET", `/api/flows/${flow.id}/fields`)).json()).problems[0]).toContain("starts a link");
+    await call("PUT", `/api/mails/${mailId}`, { blocks: [...CARD, { ...UNSAFE, href: "https://example.com/me?e={{contact.email}}" }] });
+    expect((await call("POST", `/api/flows/${flow.id}/status`, { status: "live" })).status).toBe(200);
+  });
+
+  it("an email edited that way after turn-on refuses events, and exits anyone already waiting", async () => {
+    const { mailId } = await eventFlow();
+    await post({ email: "ana@example.com", event: "monthly_ideas", data: { month: "May", ideas: IDEAS } });
+    await call("PUT", `/api/mails/${mailId}`, { blocks: [...CARD, UNSAFE] });
+
+    const refused = await post({ id: "later", email: "ana@example.com", event: "monthly_ideas", data: { month: "May", ideas: IDEAS } });
+    expect(refused.status).toBe(422);
+    const r = await refused.json();
+    expect(r.error).toBe("unsafe_link");
+    expect(r.problems[0]).toContain("{{contact.email}} starts a link");
+
+    await drainWakes();
+    expect(sent).toHaveLength(0);
+    const [enr] = enrollments();
+    expect(enr.state).toBe("exited");
+    expect(enr.exit_reason).toBe("unsafe_link");
+    expect(enrollments()).toHaveLength(1);
+  });
+
+  it("is named by an issue's preflight", async () => {
+    await call("PUT", "/api/settings", { from_name: "Pub", from_email: "news@example.com" });
+    const m = await (await call("POST", "/api/mails", {})).json();
+    await call("PUT", `/api/mails/${m.id}`, { blocks: [UNSAFE] });
+    const pre = await (await call("GET", `/api/mails/${m.id}/preflight`)).json();
+    expect(pre.checks.find((c: any) => c.id === "variables").detail).toContain("{{contact.email}} starts a link");
+  });
+});
+
 describe("an issue that uses event data", () => {
   async function issue() {
     await call("PUT", "/api/settings", { from_name: "Pub", from_email: "news@example.com" });

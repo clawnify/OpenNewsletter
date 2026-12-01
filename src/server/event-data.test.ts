@@ -3,7 +3,7 @@
 // as a variable.
 import { describe, expect, it } from "vitest";
 import { renderEmailHtml } from "./render";
-import { callerFields, dataValues, fillPrepared, prepareMail, usedFields } from "./event-data";
+import { callerFields, dataValues, fillPrepared, linkProblems, prepareMail, usedFields } from "./event-data";
 import { DEFAULT_DESIGN } from "../shared/design";
 import { SAMPLE_VALUES } from "../shared/merge";
 import type { Block, Mail, Settings } from "../shared/types";
@@ -182,5 +182,40 @@ describe("the fields a caller sends", () => {
     const { fields } = callerFields([p]);
     expect(fields.map((f) => f.name)).toEqual(["month", "ideas", "vip"]);
     expect(fields.find((f) => f.name === "ideas")?.fields?.map((f) => f.name)).toEqual(["title", "body", "url"]);
+  });
+});
+
+// merge.ts's link rule, for the reader's values: a subscriber's own value may
+// not choose where a link goes. The event's data comes from the caller and may.
+describe("a reader's value never starts a link", () => {
+  const problems = (blocks: Block[]) => linkProblems([prep(blocks)]);
+
+  it("is refused at the start of an href or src, however it got there", () => {
+    const cases: Block[] = [
+      { id: "b", type: "button", text: "Go", href: "{{contact.email}}", align: "left" },
+      { id: "t", type: "text", md: "[Open]({{contact.first_name}})" },
+      { id: "i", type: "image", src: "{{ contact.last_name }}", alt: "", caption: "", href: "" },
+      { id: "l", type: "image", src: "https://example.com/a.png", alt: "", caption: "", href: "{{@root.contact.email}}" },
+      { id: "h", type: "html", html: "<a href=' {{contact.email}}'>x</a>" },
+    ];
+    for (const b of cases) {
+      const found = problems([b]);
+      expect(found, JSON.stringify(b)).toHaveLength(1);
+      expect(found[0]).toContain("starts a link");
+      expect(found[0]).toContain("fixed address");
+    }
+    expect(problems([cases[0]])[0]).toMatch(/^\{\{contact\.email\}\} starts a link \(href\)/);
+    expect(usedFields([prep([cases[2]])]).problems[0]).toContain("{{contact.last_name}} starts a link (src)");
+  });
+
+  it("is allowed after a fixed prefix, and in text", () => {
+    expect(problems([
+      { id: "b", type: "button", text: "Hi {{contact.first_name}}", href: "https://example.com/?e={{contact.email}}", align: "left" },
+      { id: "t", type: "text", md: "Hi {{contact.first_name}}, [manage](https://example.com/u/{{contact.email}})" },
+    ])).toEqual([]);
+  });
+
+  it("the event's own data may start a link", () => {
+    expect(problems([{ id: "b", type: "button", text: "Open", href: "{{url}}", align: "left", each: "ideas" }])).toEqual([]);
   });
 });

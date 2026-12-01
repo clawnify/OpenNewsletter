@@ -917,7 +917,7 @@ app.get("/api/mails/:id/preflight", async (c) => {
   });
   checks.push(sizeCheck(html, clickTracking), imagesCheck(html));
   const names = await mailDataNames(mail);
-  if (names.length) checks.push(variablesCheck(names));
+  if (names.length) checks.push(variablesCheck(names, eventData.linkProblems([await sampleTemplate(mail)])));
   return c.json({ from, checks });
 });
 
@@ -1011,9 +1011,12 @@ function flowDeps(c: any): flows.FlowDeps {
         // Started by an event: its data fills the email, all of it, or the
         // email doesn't go (the engine exits this person with the reason).
         // Checked when the event arrived; this catches an email edited since.
+        const prepared = eventData.prepareMail(mail, design, s, { merge, unsubscribeUrl });
+        const unsafe = eventData.linkProblems([prepared]);
+        if (unsafe.length) return { ok: false, exit: "unsafe_link", error: unsafe[0] };
         let filled: eventData.Filled;
         try {
-          filled = eventData.fillPrepared(eventData.prepareMail(mail, design, s, { merge, unsubscribeUrl }), eventData.dataValues(data, merge), true);
+          filled = eventData.fillPrepared(prepared, eventData.dataValues(data, merge), true);
         } catch (e) {
           if (e instanceof TemplateTooLargeError) return { ok: false, exit: "data_too_large", error: e.message };
           throw e;
@@ -1071,10 +1074,14 @@ function flowEmailReady(s: Settings, flow: flows.Flow): (mailId: number) => Prom
     const why = flowEmailContentIssue(row);
     if (why) return why;
     if (!fromAddress(s)) return "Set a sender (from name and email) in Settings before turning this on.";
+    const mail = parseMail(row);
     if (flow.trigger_type !== "api_event") {
-      const names = await mailDataNames(parseMail(row));
+      const names = await mailDataNames(mail);
       if (names.length) return `This email uses per-recipient data (${names.slice(0, 5).join(", ")}), which only an automation started by an event fills.`;
     }
+    // A reader's own value starting a link (eventData.linkProblems).
+    const unsafe = eventData.linkProblems([await sampleTemplate(mail)]);
+    if (unsafe.length) return unsafe[0];
     return null;
   };
 }
@@ -2313,6 +2320,16 @@ app.post("/api/events", async (c) => {
     const values = eventData.dataValues(data, { first_name: reader.first_name, last_name: reader.last_name, email: reader.email });
     const emails = await flowTemplates(flow.id);
     templates.push(...emails);
+    // An email whose link a reader's own value would choose can't send: no data fixes that.
+    const unsafe = eventData.linkProblems(emails);
+    if (unsafe.length) {
+      return c.json({
+        error: "unsafe_link",
+        problems: unsafe,
+        flow_ids: [flow.id],
+        hint: `Fix the email in the automation "${flow.name}", then post the event again.`,
+      }, 422);
+    }
     let gaps = false;
     for (const p of emails) {
       let r: eventData.Filled;

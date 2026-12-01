@@ -257,7 +257,7 @@ CREATE TABLE IF NOT EXISTS flow_enrollments (
   due_at TEXT NOT NULL,              -- frozen when they arrived at this step
   wake_seq INTEGER NOT NULL DEFAULT 0,-- bumped on every (re)schedule; stale wakes no-op
   trigger_payload TEXT NOT NULL DEFAULT '{}', -- merge-value snapshot, plus {event: {id, name, data}} for an api_event flow
-  exit_reason TEXT,                  -- unsubscribed | bounced | flow_archived | contact_deleted | unsupported_step | missing_data | data_too_large
+  exit_reason TEXT,                  -- unsubscribed | bounced | flow_archived | contact_deleted | unsupported_step | missing_data | data_too_large | unsafe_link
   event_id TEXT,                     -- the caller's event id (POST /api/events), for an api_event enrollment that sent one
   entered_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
