@@ -148,7 +148,9 @@ no provider dashboard involved.
 
 ### Growing the list
 
-Point people at the embeddable widget, or `POST /api/subscribe` from your own
+For a specific list, select it in **Audience**, open **Embed signup form**, and copy the code where the form should appear on your site. You can place forms for different lists on the same page. Each form starts double opt-in for its own list. Replace the snippet if its list is removed.
+
+For the original embed, which uses the oldest list, point people at the embeddable widget, or `POST /api/subscribe` from your own
 form:
 
 ```html

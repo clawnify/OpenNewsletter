@@ -185,3 +185,21 @@ describe("an automation's emails are not issues", () => {
     expect((await call("GET", `/api/mails/${mailId}`)).status).toBe(200);
   });
 });
+
+describe("signup destinations", () => {
+  it("uses the chosen list, preserves the legacy default, and rejects broken embeds", async () => {
+    await call("PUT", "/api/settings", { default_audience_id: "aud_b" });
+    for (const audience_id of ["aud_b", undefined]) {
+      const response = await call("POST", "/api/subscribe", { email: "reader@example.invalid", audience_id });
+      expect(response.status).toBe(200);
+    }
+    for (const audience_id of ["", "removed", null]) {
+      const response = await call("POST", "/api/subscribe", { email: "stale@example.invalid", audience_id });
+      expect(response.status).toBe(422);
+    }
+    const contacts = db.prepare("SELECT audience_id, email, status FROM contacts ORDER BY audience_id").all();
+    expect(contacts).toEqual(["aud_a", "aud_b"].map(audience_id => ({
+      audience_id, email: "reader@example.invalid", status: "pending",
+    })));
+  });
+});

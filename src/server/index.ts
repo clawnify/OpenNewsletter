@@ -1403,7 +1403,13 @@ app.post("/api/subscribe", async (c) => {
     return c.json({ error: "Too many signups from this network. Try again in an hour." }, 429, SUBSCRIBE_CORS);
   }
 
-  const audienceId = b.audience_id || (await contacts.defaultAudience()).id;
+  if (b.audience_id !== undefined && (
+    typeof b.audience_id !== "string" || !b.audience_id.trim() ||
+    !(await get("SELECT 1 AS x FROM audiences WHERE id = ?", [b.audience_id]))
+  )) {
+    return c.json({ error: "This signup form is linked to an unavailable list." }, 422, SUBSCRIBE_CORS);
+  }
+  const audienceId = b.audience_id ?? (await contacts.defaultAudience()).id;
   const result = await contacts.startSignup(audienceId, { email, first_name: b.first_name });
 
   // Same response either way: whether an address is already subscribed is not
@@ -1520,13 +1526,15 @@ app.post("/api/audiences/:id/confirmations", async (c) => {
 // Posts to /api/subscribe, which starts the double opt-in — so an embed on an
 // untrusted page still can't subscribe an address without the owner clicking
 // the confirmation link.
-app.get("/widget.js", async (c) => {
+app.on("GET", ["/widget.js", "/api/signup-widget.js"], async (c) => {
   const s = await getSettings();
   const origin = new URL(c.req.url).origin;
   const label = (s.publication_name || "our newsletter").replace(/[\\"]/g, "");
 
   const js = `(function(){
   var ORIGIN=${JSON.stringify(origin)},LABEL=${JSON.stringify(label)};
+  var loader=document.currentScript;
+  var audience=${JSON.stringify(c.req.path === "/widget.js" ? null : c.req.query("audience_id") ?? "")};
   function mount(host){
     var wrap=document.createElement('div');
     wrap.style.cssText='font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center';
@@ -1551,11 +1559,11 @@ app.get("/widget.js", async (c) => {
       btn.disabled=true;msg.textContent='';
       fetch(ORIGIN+'/api/subscribe',{
         method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({email:input.value,company:trap.value})
+        body:JSON.stringify({email:input.value,company:trap.value,audience_id:audience===null?undefined:audience})
       }).then(function(r){
         // The endpoint answers identically whether or not the address is
         // already subscribed, so this message must not claim either way.
-        msg.textContent=r.ok?'Check your inbox to confirm your subscription to '+LABEL+'.':r.status===429?'Too many signups from this network. Try again later.':'Something went wrong — try again.';
+        msg.textContent=r.ok?'Check your inbox to confirm your subscription to '+LABEL+'.':r.status===422?'This signup form is linked to an unavailable list. Contact the publisher.':r.status===429?'Too many signups from this network. Try again later.':'Something went wrong — try again.';
         if(r.ok){input.value='';}
       }).catch(function(){msg.textContent='Something went wrong — try again.';})
         .then(function(){btn.disabled=false;});
@@ -1563,6 +1571,14 @@ app.get("/widget.js", async (c) => {
     host.appendChild(form);
   }
   function init(){
+    if(audience!==null){
+      if(!loader)return;
+      var placement=document.createElement('div');
+      if(document.head.contains(loader))document.body.appendChild(placement);
+      else if(loader.parentNode)loader.parentNode.insertBefore(placement,loader.nextSibling);
+      mount(placement);
+      return;
+    }
     var hosts=document.querySelectorAll('[data-newsletter-subscribe]');
     if(hosts.length){for(var i=0;i<hosts.length;i++)mount(hosts[i]);return;}
     var s=document.currentScript;
