@@ -4,6 +4,8 @@
 
 [![Deploy with Clawnify](https://app.clawnify.com/deploy-button.svg)](https://app.clawnify.com/deploy?repo=clawnify/OpenNewsletter)
 
+Part of the [Clawnify v1 library](https://www.clawnify.com/v1/newsletter-publishing?utm_source=github&utm_medium=readme&utm_campaign=OpenNewsletter): working internal apps you add to your workspace and adapt to your business.
+
 A **generation-first newsletter studio**. Describe a newsletter and let AI draft
 it, design it live with [DESIGN.md](https://github.com/google-labs-code/design.md)
 tokens, and send it to a subscriber list **you own**. Built with
