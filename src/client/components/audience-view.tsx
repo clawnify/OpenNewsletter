@@ -165,6 +165,7 @@ export function AudienceView({ openMail }: { openMail: (id: number) => void }) {
         </Select>
       </div>
 
+      {current ? <SignupEmbed key={current.id} audience={current} /> : null}
       {current ? <PendingSummary audience={current} busy={sendingConfirmations} onSend={sendConfirmations} message={confirmMsg} /> : null}
       {current ? <InactiveCard audienceId={current.id} openMail={openMail} /> : null}
 
@@ -417,5 +418,33 @@ function PendingSummary({
         </Button>
       ) : null}
     </div>
+  );
+}
+
+function SignupEmbed({ audience }: { audience: ResendAudience }) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const src = new URL("/api/signup-widget.js", window.location.origin);
+  src.searchParams.set("audience_id", audience.id);
+  const snippet = `<script src="${src.href}"></script>`;
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopyStatus("Copied.");
+    } catch {
+      setCopyStatus("Select the code and copy it manually.");
+    }
+  };
+
+  return (
+    <details className="mb-4 rounded-md bg-card p-3 shadow-edge">
+      <summary className="cursor-pointer text-sm font-medium">Embed signup form</summary>
+      <p className="my-2 text-sm">Paste this code where readers can sign up for {audience.name}.</p>
+      <Input aria-label="Signup embed code" readOnly value={snippet} onFocus={(event) => event.target.select()} />
+      <div className="mt-2 flex items-center gap-2">
+        <Button size="sm" variant="outline" onClick={copy}>Copy code</Button>
+        <span role="status" className="text-sm">{copyStatus}</span>
+      </div>
+    </details>
   );
 }

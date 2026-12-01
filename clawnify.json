@@ -45,6 +45,10 @@
         ]
       },
       {
+        "path": "/api/signup-widget.js",
+        "methods": ["GET"]
+      },
+      {
         "path": "/widget.js",
         "methods": [
           "GET"
