@@ -38,6 +38,9 @@ export const OP_INPUTS = {
     image_align: z.enum(["left", "center", "right"]).optional(),
     button_variant: z.enum(["solid", "outline"]).optional(),
     button_full_width: z.boolean().optional(),
+    repeat_for_each: z.string().optional().describe('Repeat this block once per item of this list from the event data, e.g. "ideas"; "" stops repeating. Consecutive blocks with the same list repeat together.'),
+    show_if: z.string().optional().describe('Show this block only when this value is set, e.g. "discount"; "" removes the condition.'),
+    hide_if: z.string().optional().describe('Hide this block when this value is set; "" removes the condition.'),
   }),
   add_html_block: z.object({ html: z.string().describe("Email-safe HTML: tables for layout, inline styles, no scripts."), position }),
   add_image: z.object({ src: z.string().describe("Absolute image URL, e.g. the url POST /api/upload returns."), alt: z.string().default("") }),
@@ -164,6 +167,13 @@ export function applyMailOp(
           if (input.button_variant !== undefined) s.variant = input.button_variant === "outline" ? "outline" : undefined;
           if (input.button_full_width !== undefined) s.fullWidth = input.button_full_width ? true : undefined;
         }
+        // Per-recipient data (src/shared/variables.ts): an empty name clears it.
+        for (const [key, field] of [["repeat_for_each", "each"], ["show_if", "if"], ["hide_if", "unless"]] as const) {
+          if (input[key] === undefined) continue;
+          const name = String(input[key]).trim();
+          if (name) s[field] = name;
+          else delete s[field];
+        }
         return s;
       });
       if (!found) return { ok: false, message: `No block with id ${input.block_id}.` };
@@ -204,7 +214,13 @@ export function blockPreview(b: Block): string {
 
 /** Every block as `[id] type: preview`, the outline both assistants work from. */
 export function mailOutline(blocks: Block[]): string {
-  return blocks.map((b) => `[${b.id}] ${b.type}${b.box?.background ? ` (section ${b.box.background})` : ""}: ${blockPreview(b)}`).join("\n") || "(empty)";
+  return blocks.map((b) => `[${b.id}] ${b.type}${b.box?.background ? ` (section ${b.box.background})` : ""}${dataNote(b)}: ${blockPreview(b)}`).join("\n") || "(empty)";
+}
+
+/** A block's per-recipient settings, for the outline: " (each ideas, if discount)". */
+function dataNote(b: Block): string {
+  const parts = [b.each ? `each ${b.each}` : "", b.if ? `if ${b.if}` : "", b.unless ? `unless ${b.unless}` : ""].filter(Boolean);
+  return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
 /** The design facts an assistant needs, in one line. */

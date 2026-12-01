@@ -11,12 +11,14 @@ import { generateDraft, generateField, completeText, rewriteBatch } from "./ai";
 import { renderEmailHtml } from "./render";
 import { SAMPLE_VALUES, fillSubject, type MergeValues } from "../shared/merge";
 import { parseScheduleTime, sendVerdict } from "./schedule";
-import { domainCheck, dmarcCheck, dohTxt, findDmarc, imagesCheck, sizeCheck, type ProviderDomain } from "./preflight";
+import { domainCheck, dmarcCheck, dohTxt, findDmarc, imagesCheck, sizeCheck, variablesCheck, type ProviderDomain } from "./preflight";
 import { sendableStatus, signingDomain } from "../shared/sending-domain";
 import * as sending from "./sending";
 import * as flows from "./flows";
 import * as sunset from "./sunset";
 import { applyDeliveryEvent } from "./events";
+import * as eventData from "./event-data";
+import { exampleValues, TemplateTooLargeError, unusedKeys } from "../shared/variables";
 import { parseResendEvent, verifyResendWebhook, RESEND_EVENTS } from "./providers/resend-webhook";
 import { WebhookSetupError } from "./providers/types";
 import { BUILTIN_TEMPLATES } from "../shared/templates";
@@ -112,6 +114,7 @@ async function ensureSeed() {
   ]);
   for (const sql of flows.FLOWS_DDL) await run(sql);
   const flowColumnsOk = await addColumns(flows.FLOWS_COLUMNS);
+  if (flowColumnsOk) for (const sql of flows.FLOWS_INDEXES) await run(sql);
   for (const sql of [
     `CREATE INDEX IF NOT EXISTS idx_mails_sunset ON mails(segment) WHERE sunset_done_at IS NULL`,
     `CREATE TABLE IF NOT EXISTS signup_attempts (ip_hash TEXT NOT NULL, at TEXT NOT NULL)`,
@@ -590,7 +593,7 @@ app.get("/api/mails/:id", async (c) => {
 });
 
 /** The automation that sends this mail, if any. */
-async function flowOfMail(id: number): Promise<{ id: string; name: string } | null> {
+async function flowOfMail(id: number): Promise<{ id: string; name: string; trigger_type: flows.TriggerType } | null> {
   return (await flows.flowEmails()).get(id) ?? null;
 }
 
@@ -847,7 +850,12 @@ app.get("/api/mails/:id/preview", async (c) => {
   if (!row) return c.json({ error: "Not found" }, 404);
   const mail = parseMail(row);
   const design = await resolveDesign(mail);
-  const html = renderEmailHtml(mail, design, await getSettings(), { mobile: mail.design_mobile, merge: SAMPLE_VALUES });
+  const s = await getSettings();
+  const opts = { mobile: mail.design_mobile, merge: SAMPLE_VALUES };
+  // An event automation's email shows example data where the event's will go.
+  const html = (await isEventMail(mail.id))
+    ? withExampleData(eventData.prepareMail(mail, design, s, opts), SAMPLE_VALUES).html
+    : renderEmailHtml(mail, design, s, opts);
   // HTML blocks are author-written and this is the app's own origin: no script
   // runs here, whatever a block contains.
   c.header("Content-Security-Policy", "script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
@@ -908,6 +916,8 @@ app.get("/api/mails/:id/preflight", async (c) => {
     unsubscribeUrl: `${new URL(c.req.url).origin}/api/unsubscribe?c=${crypto.randomUUID()}`,
   });
   checks.push(sizeCheck(html, clickTracking), imagesCheck(html));
+  const names = await mailDataNames(mail);
+  if (names.length) checks.push(variablesCheck(names));
   return c.json({ from, checks });
 });
 
@@ -976,7 +986,7 @@ function flowDeps(c: any): flows.FlowDeps {
         return false;
       }
     },
-    send: async ({ mailId, contactId, contact, idempotencyKey }) => {
+    send: async ({ mailId, contactId, contact, idempotencyKey, data }) => {
       const p = await provider(c);
       if (!p) return { ok: false, error: "No email provider connected." };
       const row = await get<any>("SELECT * FROM mails WHERE id = ?", [mailId]);
@@ -994,12 +1004,33 @@ function flowDeps(c: any): flows.FlowDeps {
       // would let one click unsubscribe the whole list. Same link the send
       // engine uses (src/server/sending.ts).
       const unsubscribeUrl = `${origin}/api/unsubscribe?c=${contactId}`;
-      const html = renderEmailHtml(mail, await resolveDesign(mail), s, { merge, unsubscribeUrl });
+      const design = await resolveDesign(mail);
+      let html: string;
+      let subject: string;
+      if (data) {
+        // Started by an event: its data fills the email, all of it, or the
+        // email doesn't go (the engine exits this person with the reason).
+        // Checked when the event arrived; this catches an email edited since.
+        let filled: eventData.Filled;
+        try {
+          filled = eventData.fillPrepared(eventData.prepareMail(mail, design, s, { merge, unsubscribeUrl }), eventData.dataValues(data, merge), true);
+        } catch (e) {
+          if (e instanceof TemplateTooLargeError) return { ok: false, exit: "data_too_large", error: e.message };
+          throw e;
+        }
+        const gaps = [...filled.missing.map((m) => `${m} is missing`), ...filled.invalid];
+        if (gaps.length) return { ok: false, exit: "missing_data", error: `The event's data doesn't fill this email: ${gaps.join("; ")}.` };
+        html = filled.html;
+        subject = filled.subject;
+      } else {
+        html = renderEmailHtml(mail, design, s, { merge, unsubscribeUrl });
+        subject = fillSubject(mail.title, merge);
+      }
       try {
         const r = await p.sendEmail({
           from,
           to: contact.email,
-          subject: fillSubject(mail.title, merge),
+          subject,
           html,
           idempotencyKey,
           headers: { "List-Unsubscribe": `<${unsubscribeUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
@@ -1028,16 +1059,61 @@ function flowEmailContentIssue(row: { title: string; blocks: string }): string |
   return null;
 }
 
-/** A mail is sendable in a flow when it has a subject, some body, and a sender. */
-function flowEmailReady(s: Settings): (mailId: number) => Promise<string | null> {
+/**
+ * A mail is sendable in a flow when it has a subject, some body, and a sender.
+ * Per-recipient data only reaches an email through an event, so another
+ * trigger's email that uses it would go out with the raw tags.
+ */
+function flowEmailReady(s: Settings, flow: flows.Flow): (mailId: number) => Promise<string | null> {
   return async (mailId: number) => {
-    const row = await get<{ title: string; blocks: string }>("SELECT title, blocks FROM mails WHERE id = ?", [mailId]);
+    const row = await get<any>("SELECT * FROM mails WHERE id = ?", [mailId]);
     if (!row) return "This email no longer exists.";
     const why = flowEmailContentIssue(row);
     if (why) return why;
     if (!fromAddress(s)) return "Set a sender (from name and email) in Settings before turning this on.";
+    if (flow.trigger_type !== "api_event") {
+      const names = await mailDataNames(parseMail(row));
+      if (names.length) return `This email uses per-recipient data (${names.slice(0, 5).join(", ")}), which only an automation started by an event fills.`;
+    }
     return null;
   };
+}
+
+// ── per-recipient data (event automations) ───────────────────────────
+//
+// An automation started by POST /api/events carries data for its one reader,
+// and its emails use it: {{values}}, blocks repeated per item, blocks shown
+// only when a value is set. The fill itself is src/server/event-data.ts.
+
+/** A mail rendered for the sample reader, ready for the data pass: where its variables are read from. */
+async function sampleTemplate(mail: Mail): Promise<eventData.Prepared> {
+  return eventData.prepareMail(mail, await resolveDesign(mail), await getSettings(), { merge: SAMPLE_VALUES });
+}
+
+/** The per-recipient values a mail uses; none for an ordinary issue. */
+async function mailDataNames(mail: Mail): Promise<string[]> {
+  return eventData.usedFields([await sampleTemplate(mail)]).fields.map((f) => f.name);
+}
+
+/** Every email a flow sends, rendered for the sample reader. */
+async function flowTemplates(flowId: string): Promise<eventData.Prepared[]> {
+  const out: eventData.Prepared[] = [];
+  for (const id of await flows.flowMailIds(flowId)) {
+    const row = await get<any>("SELECT * FROM mails WHERE id = ?", [id]);
+    if (row) out.push(await sampleTemplate(parseMail(row)));
+  }
+  return out;
+}
+
+/** Whether a mail is an email of an event automation (it can read event data). */
+async function isEventMail(mailId: number): Promise<boolean> {
+  return (await flowOfMail(mailId))?.trigger_type === "api_event";
+}
+
+/** A prepared email filled with example data (lenient), for a preview or a test send. */
+function withExampleData(p: eventData.Prepared, reader: MergeValues): eventData.Filled {
+  const example = exampleValues(eventData.callerFields([p]).fields, {});
+  return eventData.fillPrepared(p, eventData.dataValues(example, reader), false);
 }
 
 /** Local escape for the subscriber-facing HTML responses below. */
@@ -1569,9 +1645,13 @@ app.post("/api/mails/:id/test", async (c) => {
     [to.trim().toLowerCase()],
   );
   const merge = known ?? SAMPLE_VALUES;
-  const html = renderEmailHtml(mail, await resolveDesign(mail), s, { merge });
+  const design = await resolveDesign(mail);
+  // An event automation's email goes out with example data where the event's will be.
+  const { html, subject } = (await isEventMail(id))
+    ? withExampleData(eventData.prepareMail(mail, design, s, { merge }), merge)
+    : { html: renderEmailHtml(mail, design, s, { merge }), subject: fillSubject(mail.title, merge) };
   try {
-    const r = await p.sendEmail({ from, to: to.trim(), subject: fillSubject(mail.title, merge), html });
+    const r = await p.sendEmail({ from, to: to.trim(), subject, html });
     return c.json({ ok: true, id: r.id });
   } catch (e: any) {
     return c.json({ error: e?.message || "Test send failed" }, 502);
@@ -1715,6 +1795,13 @@ async function sendMailNow(
       : { status: 409, body: { error: `This email is sent by the automation "${flow.name}", one person at a time.` } };
   }
 
+  // Per-recipient data comes only with an event; sent to a list, the raw tags
+  // would reach every reader. A send under way keeps its snapshot.
+  if (row.status !== "sending" && row.status !== "failed") {
+    const names = await mailDataNames(mail);
+    if (names.length) return { status: 400, body: { error: variablesCheck(names).detail } };
+  }
+
   const p = await provider(c);
   // 503, not 400: with no key of its own the app resolves Resend through the
   // org's connection, and a failed lookup (a network blip) also comes back
@@ -1832,6 +1919,8 @@ app.post("/api/mails/:id/send", async (c) => {
     if (current.status !== "draft" && current.status !== "scheduled") {
       return c.json({ error: `This issue is ${current.status}; it can't be scheduled again.` }, 409);
     }
+    const names = await mailDataNames(parseMail(await get<any>("SELECT * FROM mails WHERE id = ?", [id])));
+    if (names.length) return c.json({ error: variablesCheck(names).detail }, 400);
     const s = await getSettings();
     const from = fromOverride?.includes("@") ? fromOverride : fromAddress(s);
     if (!from) {
@@ -1975,7 +2064,7 @@ app.get("/api/flows/:id", async (c) => {
   if (!flow) return c.json({ error: "Not found" }, 404);
   const steps = (await flows.stepsOf(flow.id)).filter((s) => !s.deleted_at);
   const stats = await flows.stepStats(flow.id);
-  const issues = await flows.validateFlow(flow.id, flowEmailReady(await getSettings()));
+  const issues = await flows.validateFlow(flow.id, flowEmailReady(await getSettings(), flow));
   const entered = await flows.hasEnrollments(flow.id);
   return c.json({ ...flow, steps, stats, issues, entered });
 });
@@ -1987,7 +2076,12 @@ app.patch("/api/flows/:id", async (c) => {
   const id = c.req.param("id");
   const flow = await flows.getFlow(id);
   if (!flow) return c.json({ error: "Not found" }, 404);
-  const { name, audience_id } = await c.req.json<{ name?: string; audience_id?: string }>();
+  const { name, audience_id, event } = await c.req.json<{ name?: string; audience_id?: string; event?: string }>();
+  if (event !== undefined) {
+    if (flow.trigger_type !== "api_event") return c.json({ error: "Only an automation started by an event has an event name." }, 400);
+    if (typeof event !== "string" || !flows.EVENT_NAME_RE.test(event.trim())) return c.json({ error: EVENT_NAME_HELP }, 400);
+    await flows.setTriggerEvent(id, event.trim());
+  }
   if (audience_id !== undefined) {
     if (await flows.hasEnrollments(id)) {
       return c.json({ error: "People have already entered this automation, so its list can't change. Create a new one for another list." }, 409);
@@ -2011,7 +2105,8 @@ app.patch("/api/flows/:id/steps/:stepId", async (c) => {
     if (status === "live") {
       let mailId: number | undefined;
       try { mailId = (JSON.parse(step.config) as flows.EmailConfig).mail_id; } catch { /* none */ }
-      const why = mailId ? await flowEmailReady(await getSettings())(mailId) : "This step has no email.";
+      const flow = await flows.getFlow(c.req.param("id"));
+      const why = !flow ? "Not found" : mailId ? await flowEmailReady(await getSettings(), flow)(mailId) : "This step has no email.";
       if (why) return c.json({ error: why }, 400);
     }
     await flows.setStepStatus(step.id, status);
@@ -2056,8 +2151,15 @@ function flowAudience(flow: flows.Flow): string | null {
 // +3 days, +4 days, the most-asked-for flow in the user research) or blank
 // (trigger and End; steps are added on the canvas). Lands in `draft`.
 app.post("/api/flows", async (c) => {
-  const b = await c.req.json<{ prebuilt?: string; name?: string; audience_id?: string }>().catch(() => ({}) as any);
-  const prebuilt = b.prebuilt || "welcome";
+  const b = await c.req
+    .json<{ prebuilt?: string; name?: string; audience_id?: string; trigger?: string; event?: string }>()
+    .catch(() => ({}) as any);
+  const trigger = b.trigger ?? "subscribed";
+  if (trigger !== "subscribed" && trigger !== "api_event") return c.json({ error: 'A trigger is "subscribed" or "api_event".' }, 400);
+  const event = typeof b.event === "string" ? b.event.trim() : "";
+  if (trigger === "api_event" && !flows.EVENT_NAME_RE.test(event)) return c.json({ error: EVENT_NAME_HELP }, 400);
+  // An event automation starts blank: the welcome series is written for new subscribers.
+  const prebuilt = b.prebuilt || (trigger === "api_event" ? "blank" : "welcome");
   if (prebuilt !== "welcome" && prebuilt !== "blank") return c.json({ error: `Unknown prebuilt "${prebuilt}"` }, 400);
   const s = await getSettings();
   if (b.audience_id && !(await get("SELECT 1 AS x FROM audiences WHERE id = ?", [b.audience_id]))) {
@@ -2065,12 +2167,23 @@ app.post("/api/flows", async (c) => {
   }
   const audienceId = b.audience_id || s.default_audience_id || (await contacts.defaultAudience()).id;
 
-  const flow = await flows.createFlow({
-    name: b.name?.trim() || (prebuilt === "blank" ? "New automation" : "Welcome series"),
-    trigger_type: "subscribed",
-    trigger_config: { audience_id: audienceId },
-    reentry: "none",
-  });
+  const flow = await flows.createFlow(
+    trigger === "api_event"
+      ? {
+          name: b.name?.trim() || event,
+          trigger_type: "api_event",
+          trigger_config: { audience_id: audienceId, event },
+          // Every event is a new journey (a monthly email comes every month);
+          // the event's id keeps a retried post from enrolling twice.
+          reentry: "always",
+        }
+      : {
+          name: b.name?.trim() || (prebuilt === "blank" ? "New automation" : "Welcome series"),
+          trigger_type: "subscribed",
+          trigger_config: { audience_id: audienceId },
+          reentry: "none",
+        },
+  );
 
   const end = await flows.addStep(flow.id, "end");
   await flows.setEntry(flow.id, end.id);
@@ -2136,6 +2249,110 @@ app.delete("/api/flows/:id/steps/:stepId", async (c) => {
   return c.json({ ok: true });
 });
 
+const EVENT_NAME_HELP = "An event name is letters, digits and _ . : - (up to 100 characters), e.g. monthly_ideas.";
+
+// What an event automation's emails need from the event: every {{value}},
+// repeated list and show-if flag, with a complete example `data` to start a
+// POST /api/events from. `contact.*` is left out: the app fills it.
+app.get("/api/flows/:id/fields", async (c) => {
+  const flow = await flows.getFlow(c.req.param("id"));
+  if (!flow) return c.json({ error: "Not found" }, 404);
+  let event: string | null = null;
+  try { event = (JSON.parse(flow.trigger_config) as flows.EventTrigger).event ?? null; } catch { /* none */ }
+  const { fields, problems } = eventData.callerFields(await flowTemplates(flow.id));
+  return c.json({ event, fields, example: exampleValues(fields, {}), problems });
+});
+
+// ── events: another system starts an automation for one contact ──────
+//
+// POST /api/events { id?, email, event, data? } enrolls the contact into every
+// automation that is on and listens for `event`, with `data` for its emails.
+// Only a contact already subscribed to the automation's list enters; an event
+// never creates or subscribes anyone. Strict like a render: the data must fill
+// every email of every listening automation, or nothing enrolls (422). A
+// repeated `id` enrolls once. Not a public route: callers authenticate as the
+// app's other API callers do.
+
+const EVENT_BODY_MAX = 256 * 1024;
+const EVENT_USAGE = 'Send { "email": "reader@example.com", "event": "monthly_ideas", "data": { … }, "id": "a unique id, optional" }.';
+
+app.post("/api/events", async (c) => {
+  const raw = await c.req.text();
+  if (raw.length > EVENT_BODY_MAX) return c.json({ error: "Request body too large (max 256 KB)." }, 413);
+  let b: Record<string, unknown>;
+  try {
+    b = JSON.parse(raw);
+  } catch {
+    return c.json({ error: `The body isn't JSON. ${EVENT_USAGE}` }, 400);
+  }
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  if (!isObject(b)) return c.json({ error: EVENT_USAGE }, 400);
+  const event = typeof b.event === "string" ? b.event.trim() : "";
+  if (!flows.EVENT_NAME_RE.test(event)) return c.json({ error: `${EVENT_NAME_HELP} ${EVENT_USAGE}` }, 400);
+  const email = typeof b.email === "string" ? b.email.trim().toLowerCase() : "";
+  if (!/^[^\s@]+@[^\s@]+$/.test(email) || email.length > 320) return c.json({ error: `email must be an email address. ${EVENT_USAGE}` }, 400);
+  const id = typeof b.id === "string" ? b.id.trim() : undefined;
+  if (b.id !== undefined && (!id || id.length > 200)) return c.json({ error: "id, when sent, is a non-empty string of up to 200 characters." }, 400);
+  if (b.data !== undefined && b.data !== null && !isObject(b.data)) return c.json({ error: `data must be an object. ${EVENT_USAGE}` }, 400);
+  const data = (b.data ?? {}) as Record<string, unknown>;
+
+  const listening = await flows.eventFlows(event);
+  if (!listening.length) return c.json({ event, flows: [], note: `No automation that is on listens for "${event}".` });
+
+  // Check every automation first, enroll after: data that can't fill one of
+  // them refuses the whole event, so no automation gets half of it.
+  const plans: { flow: flows.Flow; contact: Awaited<ReturnType<typeof flows.eventContact>> }[] = [];
+  const missing = new Set<string>();
+  const invalid = new Set<string>();
+  const failing: string[] = [];
+  const templates: eventData.Prepared[] = [];
+  for (const flow of listening) {
+    const contact = await flows.eventContact(flow, email);
+    // The data is checked whoever the contact is: a gap in it is the caller's to fix.
+    const reader = contact ?? { first_name: "", last_name: "", email };
+    const values = eventData.dataValues(data, { first_name: reader.first_name, last_name: reader.last_name, email: reader.email });
+    const emails = await flowTemplates(flow.id);
+    templates.push(...emails);
+    let gaps = false;
+    for (const p of emails) {
+      let r: eventData.Filled;
+      try {
+        r = eventData.fillPrepared(p, values, true);
+      } catch (e) {
+        if (e instanceof TemplateTooLargeError) return c.json({ error: e.message }, 413);
+        throw e;
+      }
+      r.missing.forEach((m) => missing.add(m));
+      r.invalid.forEach((m) => invalid.add(m));
+      gaps ||= r.missing.length > 0 || r.invalid.length > 0;
+    }
+    if (gaps) failing.push(flow.id);
+    plans.push({ flow, contact });
+  }
+  if (failing.length) {
+    return c.json({
+      error: missing.size ? "missing_values" : "invalid_values",
+      missing: [...missing],
+      invalid: [...invalid],
+      unused: unusedKeys(eventData.callerFields(templates).fields, data), // a misspelled key shows up here and as missing
+      flow_ids: failing,
+      hint: `GET /api/flows/${failing[0]}/fields lists every value with an example.`,
+    }, 422);
+  }
+
+  const deps = flowDeps(c);
+  const results = [];
+  for (const { flow, contact } of plans) {
+    const r = await flows.enrollOnEvent(flow, contact, { id, name: event, data }, deps);
+    results.push(
+      "id" in r
+        ? { flow_id: flow.id, flow_name: flow.name, result: "enrolled" as const, enrollment_id: r.id }
+        : { flow_id: flow.id, flow_name: flow.name, result: "skipped" as const, reason: r.skipped },
+    );
+  }
+  return c.json({ event, flows: results });
+});
+
 // Turn an automation on / pause / resume / archive. Turning it live runs the
 // pre-flight check first and refuses with the list of what would misbehave.
 app.post("/api/flows/:id/status", async (c) => {
@@ -2145,7 +2362,7 @@ app.post("/api/flows/:id/status", async (c) => {
   const flow = await flows.getFlow(id);
   if (!flow) return c.json({ error: "Not found" }, 404);
   if (status === "live") {
-    const issues = await flows.validateFlow(id, flowEmailReady(await getSettings()));
+    const issues = await flows.validateFlow(id, flowEmailReady(await getSettings(), flow));
     if (issues.length) return c.json({ error: "This automation isn't ready to turn on yet.", issues }, 400);
   }
   await flows.setFlowStatus(id, status, flowDeps(c));

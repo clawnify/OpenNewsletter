@@ -158,7 +158,7 @@ describe("an automation's emails are not issues", () => {
     const { flowId, mailId } = await flowMail();
     const issue = await (await call("POST", "/api/mails", {})).json();
     const list = await (await call("GET", "/api/mails")).json();
-    expect(list.find((m: any) => m.id === mailId).flow).toEqual({ id: flowId, name: "Welcome series" });
+    expect(list.find((m: any) => m.id === mailId).flow).toEqual({ id: flowId, name: "Welcome series", trigger_type: "subscribed" });
     expect(list.find((m: any) => m.id === issue.id).flow).toBeNull();
     expect((await (await call("GET", `/api/mails/${mailId}`)).json()).flow?.id).toBe(flowId);
     expect((await (await call("PUT", `/api/mails/${mailId}`, { preheader: "hi" })).json()).flow?.id).toBe(flowId);

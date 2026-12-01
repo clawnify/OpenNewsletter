@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ChevronUp, ChevronDown, ChevronsUpDown, Trash2, Sparkles, Plus, Check,
-  Image as ImageIcon, Type, Heading, List as ListIcon, Quote, Minus, MousePointerClick, Columns as ColumnsIcon, Upload, Code, Paintbrush,
+  Image as ImageIcon, Type, Heading, List as ListIcon, Quote, Minus, MousePointerClick, Columns as ColumnsIcon, Upload, Code, Paintbrush, Braces,
 } from "lucide-react";
 import { BOX_COLORS, blockBox, renderBlock, renderHtmlBlock } from "../../shared/email-blocks";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose } from "@/components/ui/dialog";
@@ -28,6 +28,8 @@ export interface EditHandlers {
   selectMode: boolean;
   aiSelected: Set<string>;
   toggleAI: (id: string) => void;
+  /** An event automation's email: blocks can repeat per item and show on a condition (src/shared/variables.ts). */
+  data?: boolean;
 }
 
 function colorOf(c: TextColor | undefined, d: DesignTokens): string {
@@ -134,12 +136,14 @@ function BlockWrap({ edit, block, index, count, design, children }: { edit?: Edi
       <div className={`absolute -top-3 right-2 z-10 flex items-center gap-0.5 rounded-lg border bg-background p-0.5 shadow-sm ${selected ? "" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"}`}>
         {stylable ? <PresetMenu block={block} onPick={(p) => edit.onReplace(block.id, applyPreset(block, p))} /> : null}
         <StyleMenu block={block} design={design} onChange={(p) => edit.onBlock(block.id, p)} />
+        {edit.data ? <DataMenu block={block} onChange={(p) => edit.onBlock(block.id, p)} /> : null}
         <Tool icon={Sparkles} title="Rewrite with AI" onClick={() => edit.onBlockAI(block)} />
         <Tool icon={Code} title={block.type === "html" ? "Edit HTML" : "Edit as HTML (stops following the design settings)"} onClick={openHtml} />
         <Tool icon={ChevronUp} title="Move up" disabled={index === 0} onClick={() => edit.onMove(index, -1)} />
         <Tool icon={ChevronDown} title="Move down" disabled={index === count - 1} onClick={() => edit.onMove(index, 1)} />
         <Tool icon={Trash2} title="Delete" onClick={() => edit.onDelete(index)} />
       </div>
+      <DataNote block={block} />
       {children}
       <AddBar inline onAdd={(t) => edit.onAdd(index + 1, t)} />
       {htmlDraft !== null ? (
@@ -219,7 +223,7 @@ function HtmlEditor({ html, design, onSave, onClose }: { html: string; design: D
           </div>
         </div>
         <p className="text-xs text-muted-foreground">
-          Use tables and inline styles; mail clients ignore most other CSS. Scripts, forms and embeds are removed when the email is sent. Merge tags such as <code>{"{{first_name|there}}"}</code> work here too.
+          Use tables and inline styles; mail clients ignore most other CSS. Scripts, forms and embeds are removed when the email is sent. Merge tags such as <code>{"{{first_name|there}}"}</code> work here too, and in an event automation's email so do the event's <code>{"{{values}}"}</code>, <code>data-each</code>, <code>data-if</code> and <code>data-unless</code>.
         </p>
         <DialogFooter>
           <DialogClose asChild><Button type="button" variant="ghost">Cancel</Button></DialogClose>
@@ -325,6 +329,64 @@ function StyleMenu({ block, design, onChange }: { block: Block; design: DesignTo
             </div>
           </>
         ) : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** A block's per-recipient settings, shown above it while editing. */
+function DataNote({ block }: { block: Block }) {
+  const parts = [
+    block.each ? `Repeats for each ${block.each}` : "",
+    block.if ? `Shown if ${block.if}` : "",
+    block.unless ? `Hidden if ${block.unless}` : "",
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  return (
+    <div className="mb-1 flex items-center gap-1 text-[0.7rem] font-medium text-info">
+      <Braces size={11} /> {parts.join(" · ")}
+    </div>
+  );
+}
+
+/**
+ * Repeat a block per item of a list from the event's data, or show it only
+ * when a value is set (or isn't). Consecutive blocks repeating over the same
+ * list repeat together, so a heading, its text and its button form one card.
+ */
+function DataMenu({ block, onChange }: { block: Block; onChange: (patch: Record<string, unknown>) => void }) {
+  const fields = [
+    { key: "each", label: "Repeat for each", placeholder: "ideas", hint: "A list in the event's data. Inside, {{title}} is the item's title; {{@root.name}} is an outer value." },
+    { key: "if", label: "Show if", placeholder: "discount", hint: "Shown only when this value is set." },
+    { key: "unless", label: "Hide if", placeholder: "discount", hint: "Hidden when this value is set." },
+  ] as const;
+  // Typed with its braces, a name still means the name.
+  const commit = (key: string, raw: string) => {
+    const name = raw.replace(/^\{\{\s*|\s*\}\}$/g, "").trim();
+    if (name !== (block[key as "each"] ?? "")) onChange({ [key]: name || undefined });
+  };
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button title="Per-recipient data" onClick={(e) => e.stopPropagation()} className="grid h-6 w-6 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground">
+          <Braces size={13} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="w-72 space-y-3 p-3" align="end" onClick={(e) => e.stopPropagation()}>
+        {fields.map((f) => (
+          <label key={f.key} className="block">
+            <div className="mb-1 text-xs font-medium text-muted-foreground">{f.label}</div>
+            <Input
+              key={`${block.id}:${block[f.key] ?? ""}`}
+              defaultValue={block[f.key] ?? ""}
+              placeholder={f.placeholder}
+              className="h-8 text-xs"
+              onBlur={(e) => commit(f.key, e.currentTarget.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+            />
+            <div className="mt-1 text-[0.7rem] text-muted-foreground">{f.hint}</div>
+          </label>
+        ))}
       </PopoverContent>
     </Popover>
   );

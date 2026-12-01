@@ -9,6 +9,16 @@ export interface BlockBase {
   id: string;
   /** A coloured section around the block. Absent, the block renders bare, exactly as before boxes existed. */
   box?: BlockBox;
+  /**
+   * Per-recipient data from the event that started an automation
+   * (src/shared/variables.ts). `each` repeats the block once per item of that
+   * list; consecutive blocks naming the same list repeat together, as one
+   * card. Inside, names refer to the item. `if` keeps the block only when the
+   * value is set, `unless` only when it isn't. Absent, the block renders as before.
+   */
+  each?: string;
+  if?: string;
+  unless?: string;
 }
 
 /**
@@ -107,7 +117,7 @@ export interface Mail {
    * mail is never an issue: it stays out of the mail list and can't be sent
    * or scheduled to a list (the server refuses). Set by the server on reads.
    */
-  flow?: { id: string; name: string } | null;
+  flow?: { id: string; name: string; trigger_type?: string } | null;
   /** Why the last send stopped, when it did (status "failed"). Resending resumes it. */
   send_error?: string | null;
   /** Resend broadcast id once created. */
@@ -255,7 +265,7 @@ export interface InactiveSummary {
  * send, and the send route enforces that on its own.
  */
 export interface Check {
-  id: "domain" | "dmarc" | "size" | "images";
+  id: "domain" | "dmarc" | "size" | "images" | "variables";
   level: "ok" | "warn" | "fail" | "unknown";
   title: string;
   detail: string;

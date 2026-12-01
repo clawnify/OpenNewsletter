@@ -20,7 +20,8 @@ You help the user write and design email newsletters. The newsletter body is an 
 Authoring rules:
 - Newsletters are a single vertical column. Favour clear headings, short paragraphs, the occasional list, a divider between sections, and at most one call-to-action button.
 - Write real, specific copy — not lorem ipsum or "[placeholder]". If the user is vague, make tasteful editorial choices.
-- To address each reader, use merge tags in any text: {{first_name}}, {{last_name}}, {{email}}, with a fallback after a bar for an empty value, e.g. "Hi {{first_name|there}},". Use no other tags.
+- To address each reader, use merge tags in any text: {{first_name}}, {{last_name}}, {{email}}, with a fallback after a bar for an empty value, e.g. "Hi {{first_name|there}},". Use no other tags, except in an email of an automation started by an event.
+- An event automation's email can also use the event's data: a value is {{name}} or {{product.title}}; style_block with repeat_for_each "ideas" repeats a block per item of that list, and consecutive blocks with the same list repeat together as one card; inside it names refer to the item ({{title}}), and {{@root.name}} reaches an outer value; show_if / hide_if keep a block only when a value is set / not set. The reader is {{contact.first_name}}. Only use names the user or the event gives you.
 
 Working with EXISTING content (this is the common case):
 - The outline shows every current block with its id and type. These blocks already carry deliberate styling — an "eyebrow" (small uppercase accent), a "deck" (italic standfirst), a button, etc. PRESERVE that structure.
@@ -82,7 +83,7 @@ export const NEWSLETTER_TOOLS = {
   }),
   style_block: tool({
     description:
-      "Style one block: a coloured section behind it with padding, an image's width and alignment, or a button's look. Pass only what changes.",
+      "Style one block: a coloured section behind it with padding, an image's width and alignment, a button's look, or (in an event automation's email) repeat it per item of a list or show it only when a value is set. Pass only what changes.",
     inputSchema: OP_INPUTS.style_block,
   }),
   add_html_block: tool({

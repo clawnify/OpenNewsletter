@@ -17,6 +17,8 @@
  * Only a domain that can't send blocks a send, and the send route enforces
  * that on its own (sendableStatus). Everything else here is advice, a "fail"
  * included: it says the mail won't arrive well, not that it can't go out.
+ * The one exception is per-recipient data (variablesCheck): a list send would
+ * print its raw tags to every reader, so the send route refuses it too.
  */
 import { sendableStatus } from "../shared/sending-domain";
 import type { Check } from "../shared/types";
@@ -216,4 +218,21 @@ export function imagesCheck(html: string): Check {
     };
   }
   return { id: "images", level: "ok", title: "Images", detail: "All images are linked, not embedded." };
+}
+
+/**
+ * A mail that uses per-recipient data (`{{name}}`, a repeated or conditional
+ * block; src/server/event-data.ts). Only an automation started by an event
+ * has that data, so sent to a list every reader would get the raw tags.
+ */
+export function variablesCheck(names: string[]): Check {
+  const shown = names.slice(0, 5).join(", ") + (names.length > 5 ? ` and ${names.length - 5} more` : "");
+  return {
+    id: "variables",
+    level: "fail",
+    title: "Per-recipient data",
+    detail:
+      `This email uses per-recipient data (${shown}), which only an automation started by an event fills. ` +
+      "Sent to a list, every reader would see the raw tags, so it can't be sent as an issue. Remove them, or use it in an event automation.",
+  };
 }
