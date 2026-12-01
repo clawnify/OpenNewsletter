@@ -22,6 +22,16 @@ describe("applyMailOp", () => {
     expect(r.ok && r.patch.blocks).toEqual([blocks[0], { id: "t", type: "text", md: "New copy" }, blocks[2]]);
   });
 
+  it("style_block sets and clears a block's repeat and conditions, and the outline shows them", () => {
+    const r = applyMailOp(mail, "style_block", { block_id: "t", repeat_for_each: "ideas", show_if: "pro", hide_if: " " }, { base });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.patch.blocks![1]).toEqual({ id: "t", type: "text", md: "First paragraph", each: "ideas", if: "pro" });
+    expect(mailOutline(r.patch.blocks!).split("\n")[1]).toBe("[t] text (each ideas, if pro): First paragraph");
+    const cleared = applyMailOp({ ...mail, blocks: r.patch.blocks! }, "style_block", { block_id: "t", repeat_for_each: "", show_if: "" }, { base });
+    expect(cleared.ok && cleared.patch.blocks![1]).toEqual(blocks[1]);
+  });
+
   it("a missing block is an error, not a silent no-op", () => {
     expect(applyMailOp(mail, "edit_block", { block_id: "nope", text: "x" }, { base }).ok).toBe(false);
     expect(applyMailOp(mail, "remove_block", { block_id: "nope" }, { base }).ok).toBe(false);

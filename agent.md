@@ -32,7 +32,8 @@ Markdown for `set_content` / `add_block`: `# Title`, `## Section`, paragraphs se
 - One vertical column: clear headings, short paragraphs, the occasional list, a divider between sections, at most one call-to-action button.
 - Real, specific copy, never lorem ipsum or "[placeholder]". If the request is vague, make tasteful editorial choices.
 - The blocks already carry deliberate styling (an eyebrow, a deck, a button). Preserve that structure.
-- Address each reader with merge tags: `{{first_name}}`, `{{last_name}}`, `{{email}}`, with a fallback after a bar, e.g. `Hi {{first_name|there}},`. No other tags.
+- Address each reader with merge tags: `{{first_name}}`, `{{last_name}}`, `{{email}}`, with a fallback after a bar, e.g. `Hi {{first_name|there}},`. No other tags, except in an email of an automation started by an event.
+- An event automation's email can use the event's data: `{{name}}` or `{{product.title}}` for a value; `style_block` with `repeat_for_each: "ideas"` repeats a block per item (consecutive blocks with the same list repeat together, as one card), and inside it names refer to the item (`{{title}}`), with `{{@root.name}}` for an outer value; `show_if` / `hide_if` keep a block only when a value is set / not set. The reader is `{{contact.first_name}}`. `GET /api/flows/:id/fields` lists what an automation's emails use, with an example.
 - Past issues, to match the operator's voice: `GET /api/mails?summary=1` (id, title, status, newest first; `limit`, `offset`), then `GET /api/mails/:id/context`.
 
 ## New issues
@@ -42,5 +43,6 @@ Markdown for `set_content` / `add_block`: `# Title`, `## Section`, paragraphs se
 ## Never on your own
 
 - **Sending.** `POST /api/mails/:id/send` mails the whole list, and `scheduled_at` schedules it. Only when the user explicitly asks in this chat, and say who it goes to. For a check, `POST /api/mails/:id/test` with `{ "to": "<their address>" }`.
+- **Events.** `POST /api/events` starts every automation listening for that event for a real subscriber, and they get its emails. Only when the user explicitly asks.
 - **Automation emails** (a mail whose `flow` is set) go to each subscriber when they reach their step. Edit them like any issue; they can't be sent to a list, and an email added to a live automation stays a draft until the user sets it live in Automations.
 - **Consent.** Never set anyone's status to subscribed for them: only their own confirmation does that.

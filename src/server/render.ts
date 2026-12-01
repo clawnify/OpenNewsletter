@@ -51,7 +51,23 @@ export function renderInner(mail: Mail, d: DesignTokens, settings: Settings, opt
   if (d.options.showHeader && logo) {
     rows.push(`<tr><td style="padding:0 0 ${space}px;"><img src="${esc(logo)}" alt="${esc(settings.publication_name)}" height="28" style="height:28px;width:auto;display:block;border:0;"></td></tr>`);
   }
-  for (const b of mail.blocks || []) rows.push(`<tr><td style="padding:${space}px 0 0;">${renderBlock(b, d, opts.merge, opts.legacyColumns)}</td></tr>`);
+  const row = (b: Block) =>
+    `<tr${conditionAttrs(b)}><td style="padding:${space}px 0 0;">${renderBlock(b, d, opts.merge, opts.legacyColumns)}</td></tr>`;
+  const blocks = mail.blocks || [];
+  for (let i = 0; i < blocks.length; ) {
+    const list = blocks[i].each?.trim();
+    if (!list) {
+      rows.push(row(blocks[i++]));
+      continue;
+    }
+    // Consecutive blocks repeating over the same list are one repeated row, so
+    // a heading, its text and its button repeat together as one card per item.
+    const group: string[] = [];
+    while (i < blocks.length && blocks[i].each?.trim() === list) group.push(row(blocks[i++]));
+    rows.push(
+      `<tr data-each="${attr(list)}"><td style="padding:0;"><table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">${group.join("")}</table></td></tr>`,
+    );
+  }
 
   // No renderer version bump: only ask mails, which no earlier snapshot holds, change.
   if (mail.segment === "inactive") {
@@ -82,6 +98,21 @@ export function renderInner(mail: Mail, d: DesignTokens, settings: Settings, opt
   }
 
   return `<table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">${rows.join("")}</table>`;
+}
+
+/** An attribute value: quotes and markup escaped. */
+function attr(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * A block's show-if / hide-if, as the attributes the data pass reads
+ * (src/server/event-data.ts). Inside a repeated row they name the item's values.
+ */
+function conditionAttrs(b: Block): string {
+  const on = b.if?.trim();
+  const off = b.unless?.trim();
+  return (on ? ` data-if="${attr(on)}"` : "") + (off ? ` data-unless="${attr(off)}"` : "");
 }
 
 function mobileStyle(desktop: DesignTokens, mobile?: Partial<DesignTokens> | null): string {

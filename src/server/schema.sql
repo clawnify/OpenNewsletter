@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS flows (
     CHECK (status IN ('draft', 'live', 'paused', 'archived')),
   trigger_type TEXT NOT NULL
     CHECK (trigger_type IN ('subscribed', 'date_anniversary', 'api_event')),
-  -- {audience_id, consent_sources:[...]} etc. Shape depends on trigger_type.
+  -- subscribed: {audience_id, consent_sources:[...]}; api_event: {audience_id, event}.
   trigger_config TEXT NOT NULL DEFAULT '{}',
   reentry TEXT NOT NULL DEFAULT 'none'
     CHECK (reentry IN ('none', 'always', 'after')),
@@ -256,8 +256,9 @@ CREATE TABLE IF NOT EXISTS flow_enrollments (
   current_step_id TEXT NOT NULL,     -- the one step they are scheduled for
   due_at TEXT NOT NULL,              -- frozen when they arrived at this step
   wake_seq INTEGER NOT NULL DEFAULT 0,-- bumped on every (re)schedule; stale wakes no-op
-  trigger_payload TEXT NOT NULL DEFAULT '{}', -- merge-value snapshot
-  exit_reason TEXT,                  -- unsubscribed | bounced | flow_archived | contact_deleted | unsupported_step
+  trigger_payload TEXT NOT NULL DEFAULT '{}', -- merge-value snapshot, plus {event: {id, name, data}} for an api_event flow
+  exit_reason TEXT,                  -- unsubscribed | bounced | flow_archived | contact_deleted | unsupported_step | missing_data | data_too_large | unsafe_link
+  event_id TEXT,                     -- the caller's event id (POST /api/events), for an api_event enrollment that sent one
   entered_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );
@@ -265,6 +266,9 @@ CREATE TABLE IF NOT EXISTS flow_enrollments (
 -- the old one ends.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_enroll_active
   ON flow_enrollments(flow_id, contact_id) WHERE state = 'waiting';
+-- An event posted twice (a caller's retry) enrolls a contact once per flow.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enroll_event
+  ON flow_enrollments(flow_id, contact_id, event_id) WHERE event_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_enroll_due ON flow_enrollments(state, due_at);
 CREATE INDEX IF NOT EXISTS idx_enroll_step ON flow_enrollments(current_step_id, state);
 -- Per-flow counts and "has anyone entered" without scanning every journey.

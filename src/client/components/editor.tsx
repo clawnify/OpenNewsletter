@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Monitor, Smartphone, ArrowLeft, Send, Save, RotateCcw, MousePointer2, Undo2, Redo2, Eye, SquarePen } from "lucide-react";
+import { Monitor, Smartphone, ArrowLeft, Send, Save, RotateCcw, MousePointer2, Undo2, Redo2, Eye, SquarePen, Braces } from "lucide-react";
 import { useStore } from "../store";
 import { api } from "../api";
 import { baseDesign, effectiveDesign } from "../lib/design";
@@ -290,10 +290,14 @@ export function Editor({ mailId, onBack }: { mailId: number; onBack: () => void 
 
   if (!mail) return <div className="flex h-full items-center justify-center text-muted-foreground">Loading…</div>;
 
+  // An email of an automation started by an event: it can use the event's data.
+  const eventMail = mail.flow?.trigger_type === "api_event";
+
   const edit: EditHandlers = {
     onMail: patch, onBlock, onReplace, onAdd, onMove, onDelete,
     onBlockAI: (b) => toggleAI(b.id),
     selectedId, setSelected, selectMode, aiSelected, toggleAI,
+    data: eventMail,
   };
   const sent = mail.status !== "draft";
 
@@ -398,14 +402,19 @@ export function Editor({ mailId, onBack }: { mailId: number; onBack: () => void 
           <div className="flex-1 overflow-auto p-6" onClick={(e) => e.stopPropagation()}>
             <div className="mx-auto transition-all" style={{ maxWidth: device === "mobile" ? 390 : design.layout.contentWidth + 80 }}>
               {mode === "edit" ? (
-                <InboxLine mail={mail} onPreheader={(preheader) => patch({ preheader })} />
+                <InboxLine mail={mail} eventMail={eventMail} onPreheader={(preheader) => patch({ preheader })} />
               ) : null}
-              <Preview
-                mail={mode === "edit" ? mail : { ...mail, blocks: fillBlocksText(mail.blocks, SAMPLE_VALUES) }}
-                design={design}
-                settings={store.settings!}
-                edit={mode === "edit" ? edit : undefined}
-              />
+              {mode === "preview" && eventMail ? (
+                // The server fills the event's data with example values, repeats and conditions included.
+                <ExamplePreview mailId={mail.id} version={saved ? savedRef.current?.rev ?? 0 : null} />
+              ) : (
+                <Preview
+                  mail={mode === "edit" ? mail : { ...mail, blocks: fillBlocksText(mail.blocks, SAMPLE_VALUES) }}
+                  design={design}
+                  settings={store.settings!}
+                  edit={mode === "edit" ? edit : undefined}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -451,7 +460,7 @@ export function Editor({ mailId, onBack }: { mailId: number; onBack: () => void 
  * What the inbox shows before the mail is opened: the subject (the title
  * block) and the preview text. Saved on blur, so one edit is one undo step.
  */
-function InboxLine({ mail, onPreheader }: { mail: Mail; onPreheader: (v: string) => void }) {
+function InboxLine({ mail, eventMail, onPreheader }: { mail: Mail; eventMail: boolean; onPreheader: (v: string) => void }) {
   return (
     <div className="mb-4 rounded-md bg-card p-3 text-sm shadow-edge">
       <div className="flex items-baseline gap-3">
@@ -471,7 +480,34 @@ function InboxLine({ mail, onPreheader }: { mail: Mail; onPreheader: (v: string)
       <p className="mt-2 text-xs text-muted-foreground">
         Personalize any text with <code>{"{{first_name|there}}"}</code>, <code>{"{{last_name}}"}</code> or <code>{"{{email}}"}</code>. The word after the bar shows when the value is empty. Preview fills in a sample reader.
       </p>
+      {eventMail ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          This email can use the data its event carries: <code>{"{{name}}"}</code> or <code>{"{{product.title}}"}</code> for a value, and a block's <Braces size={11} className="inline" /> settings to repeat it for each item of a list (inside, <code>{"{{title}}"}</code> is the item's) or show it only when a value is set. Preview fills in example values.
+        </p>
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * The email as it will send, filled with example data by the server
+ * (GET /api/mails/:id/preview). `version` is the saved copy's rev, or null
+ * while an edit is still saving, so the frame reloads once it has saved.
+ */
+function ExamplePreview({ mailId, version }: { mailId: number; version: number | null }) {
+  const [height, setHeight] = useState(600);
+  if (version === null) return <div className="p-8 text-center text-sm text-muted-foreground">Saving…</div>;
+  return (
+    <iframe
+      title="Preview with example data"
+      src={`/api/mails/${mailId}/preview?v=${version}`}
+      sandbox="allow-same-origin"
+      onLoad={(e) => {
+        const doc = e.currentTarget.contentDocument;
+        if (doc) setHeight(doc.documentElement.scrollHeight);
+      }}
+      style={{ display: "block", width: "100%", height, border: 0 }}
+    />
   );
 }
 

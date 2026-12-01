@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Zap, Mail, Clock, Plus, Play, Pause, Archive, Pencil, AlertTriangle,
-  ChevronLeft, MoreVertical, Flag, Check, Trash2, Sparkles, Info,
+  ChevronLeft, MoreVertical, Flag, Check, Trash2, Sparkles, Info, Braces,
 } from "lucide-react";
 import { reportLocation, useHostChanges } from "@clawnify/app/client";
 import { api } from "../api";
@@ -16,7 +16,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 // The automations (flows) screens. A flow is a short chain a contact walks once
-// when they subscribe: send an email, wait, send another. v1 is linear; the
+// when they subscribe, or when another system posts an event naming them (with
+// data its emails use, POST /api/events): send an email, wait, send another. v1 is linear; the
 // shape mirrors Klaviyo's vertical builder (trigger -> steps -> end), drawn in
 // this app's own tokens. The engine is src/server/flows.ts.
 
@@ -105,8 +106,14 @@ function FlowsList({ onOpen }: { onOpen: (id: string) => void }) {
   useEffect(() => { void load(); }, [load]);
   useHostChanges(() => { void load(); }); // the Clawnify chat changed something
 
-  const create = async (prebuilt: Prebuilt, audienceId: string) => {
-    const flow = await api<Flow>("POST", "/api/flows", { prebuilt, audience_id: audienceId || undefined });
+  const create = async (prebuilt: Prebuilt, audienceId: string, event: string) => {
+    const flow = await api<Flow>(
+      "POST",
+      "/api/flows",
+      prebuilt === "event"
+        ? { trigger: "api_event", event, audience_id: audienceId || undefined }
+        : { prebuilt, audience_id: audienceId || undefined },
+    );
     await refreshMails(); // a prebuilt creates its step emails
     setLibrary(false);
     onOpen(flow.id);
@@ -117,7 +124,7 @@ function FlowsList({ onOpen }: { onOpen: (id: string) => void }) {
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-border px-6">
         <div>
           <h1 className="text-[1.375rem] font-semibold tracking-[-0.01em]">Automations</h1>
-          <p className="text-sm text-muted-foreground">Emails that send themselves when someone subscribes.</p>
+          <p className="text-sm text-muted-foreground">Emails that send themselves when someone subscribes, or when another system sends an event.</p>
         </div>
         <Button onClick={() => setLibrary(true)}>
           <Plus size={16} /> New automation
@@ -164,7 +171,7 @@ function FlowsList({ onOpen }: { onOpen: (id: string) => void }) {
 
 // ── library (Klaviyo's "Create flow": pick a starting point, preview it, create) ──
 
-type Prebuilt = "welcome" | "blank";
+type Prebuilt = "welcome" | "blank" | "event";
 type PreviewStep = { kind: "email"; title: string } | { kind: "delay"; seconds: number };
 const LIBRARY: { id: Prebuilt; name: string; blurb: string; steps: PreviewStep[] }[] = [
   {
@@ -185,20 +192,32 @@ const LIBRARY: { id: Prebuilt; name: string; blurb: string; steps: PreviewStep[]
     blurb: "Start from the trigger and add emails and waits yourself.",
     steps: [],
   },
+  {
+    id: "event",
+    name: "Started by an event",
+    blurb: "Another system sends an event naming a subscriber, with data for their email: their ideas this month, the products picked for them.",
+    steps: [],
+  },
 ];
 
-function LibraryDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (p: Prebuilt, audienceId: string) => Promise<void> }) {
+/** What an event name may be (mirrors EVENT_NAME_RE in src/server/flows.ts). */
+const EVENT_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
+
+function LibraryDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (p: Prebuilt, audienceId: string, event: string) => Promise<void> }) {
   const { status, settings, setError } = useStore();
   const audiences = status?.audiences ?? [];
   const [pick, setPick] = useState<Prebuilt>("welcome");
   const [audienceId, setAudienceId] = useState(settings?.default_audience_id || audiences[0]?.id || "");
+  const [event, setEvent] = useState("");
   const [busy, setBusy] = useState(false);
   const chosen = LIBRARY.find((l) => l.id === pick)!;
   const listName = audiences.find((a) => a.id === audienceId)?.name;
+  const isEvent = pick === "event";
+  const eventOk = EVENT_NAME.test(event.trim());
 
   const create = async () => {
     setBusy(true);
-    try { await onCreate(pick, audienceId); } catch (e) { setError((e as Error).message); setBusy(false); }
+    try { await onCreate(pick, audienceId, event.trim()); } catch (e) { setError((e as Error).message); setBusy(false); }
   };
 
   return (
@@ -219,24 +238,37 @@ function LibraryDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (
                 className={`w-full rounded-md p-3 text-left transition ${pick === l.id ? "bg-card shadow-edge ring-2 ring-foreground" : "bg-muted/60 hover:bg-muted"}`}
               >
                 <div className="flex items-center gap-2 font-medium">
-                  {l.id === "blank" ? <Plus size={15} /> : <Sparkles size={15} />} {l.name}
+                  {l.id === "blank" ? <Plus size={15} /> : l.id === "event" ? <Braces size={15} /> : <Sparkles size={15} />} {l.name}
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">{l.blurb}</div>
               </button>
             ))}
+            {isEvent ? (
+              <div className="space-y-1.5 pt-2">
+                <Label htmlFor="flow-event">Event name</Label>
+                <Input id="flow-event" value={event} onChange={(e) => setEvent(e.target.value)} placeholder="monthly_ideas" />
+                <p className="text-xs text-muted-foreground">Letters, digits and _ . : - only. Your other system posts this name to <code>/api/events</code>.</p>
+              </div>
+            ) : null}
             <div className="space-y-1.5 pt-2">
               <Label>Who enters</Label>
               <Select value={audienceId} onValueChange={setAudienceId}>
                 <SelectTrigger><SelectValue placeholder="Pick a list" /></SelectTrigger>
                 <SelectContent>
-                  {audiences.map((a) => <SelectItem key={a.id} value={a.id}>New subscribers to {a.name}</SelectItem>)}
+                  {audiences.map((a) => <SelectItem key={a.id} value={a.id}>{isEvent ? `Subscribers of ${a.name}` : `New subscribers to ${a.name}`}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">People enter when they confirm their subscription. Imported contacts never do.</p>
+              <p className="text-xs text-muted-foreground">
+                {isEvent
+                  ? "A subscriber on this list enters each time an event names them. An event never adds anyone to the list."
+                  : "People enter when they confirm their subscription. Imported contacts never do."}
+              </p>
             </div>
           </div>
           <div className="rounded-md bg-muted/40 p-4" aria-label={`Preview of ${chosen.name}`}>
-            <MiniNode icon={<Zap size={13} />} dark>When someone subscribes{listName ? ` to ${listName}` : ""}</MiniNode>
+            <MiniNode icon={<Zap size={13} />} dark>
+              {isEvent ? `When ${eventOk ? event.trim() : "the event"} arrives` : `When someone subscribes${listName ? ` to ${listName}` : ""}`}
+            </MiniNode>
             {chosen.steps.map((st, i) => (
               <div key={i}>
                 <MiniLine />
@@ -257,7 +289,7 @@ function LibraryDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={create} disabled={busy || !audienceId}>{busy ? "Creating…" : "Create automation"}</Button>
+          <Button onClick={create} disabled={busy || !audienceId || (isEvent && !eventOk)}>{busy ? "Creating…" : "Create automation"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -306,6 +338,12 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
     setRenaming(false);
     if (!flow || name.trim() === flow.name || !name.trim()) return;
     try { await api("PATCH", `/api/flows/${id}`, { name: name.trim() }); await load(); }
+    catch (e) { setError((e as Error).message); }
+  };
+
+  const setEvent = async (event: string) => {
+    if (!flow || !event.trim() || event.trim() === parse<{ event?: string }>(flow.trigger_config, {}).event) return;
+    try { await api("PATCH", `/api/flows/${id}`, { event: event.trim() }); await load(); }
     catch (e) { setError((e as Error).message); }
   };
 
@@ -358,6 +396,8 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
   const editable = flow.status !== "archived";
   const audienceId = parse<{ audience_id?: string | null }>(flow.trigger_config, {}).audience_id ?? "";
   const listName = audiences.find((a) => a.id === audienceId)?.name;
+  const isEvent = flow.trigger_type === "api_event";
+  const eventName = parse<{ event?: string }>(flow.trigger_config, {}).event ?? "";
 
   // When each email goes out, counted from entry (Klaviyo's "Day N" under a step).
   let elapsed = 0;
@@ -432,7 +472,9 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
               <span className="grid size-8 place-items-center rounded-full bg-foreground text-background"><Zap size={15} /></span>
               <div className="min-w-0">
                 <div className="text-[0.7rem] font-semibold uppercase tracking-wide text-muted-foreground">Trigger</div>
-                <div className="text-sm font-medium">When someone subscribes{listName ? ` to ${listName}` : ""}</div>
+                <div className="text-sm font-medium">
+                  {isEvent ? `When ${eventName || "an event"} arrives${listName ? ` for a subscriber of ${listName}` : ""}` : `When someone subscribes${listName ? ` to ${listName}` : ""}`}
+                </div>
               </div>
             </div>
             <div className="mt-2 space-y-1.5 pl-10 text-xs text-muted-foreground">
@@ -444,8 +486,15 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
                   </SelectContent>
                 </Select>
               ) : null}
+              {isEvent && editable ? (
+                <Input key={eventName} defaultValue={eventName} aria-label="Event name" className="h-8 text-xs"
+                  onBlur={(e) => setEvent(e.currentTarget.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+              ) : null}
               <div>
-                {flow.reentry === "none" ? "Each person enters once, when they confirm. " : ""}
+                {isEvent
+                  ? <>Another system starts it: <code>POST /api/events</code> with this name, a subscriber's email and the data the emails use (<code>GET /api/flows/{flow.id}/fields</code> lists it). Each event is a new journey. </>
+                  : flow.reentry === "none" ? "Each person enters once, when they confirm. " : ""}
                 {flow.entered ? "The list is fixed now that people have entered." : ""}
               </div>
             </div>
@@ -461,6 +510,7 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
                 issues={issuesByStep.get(step.id) ?? []}
                 mailTitle={emailTitle(step, mails)}
                 sendsAt={sendsAt.get(step.id)}
+                event={isEvent}
                 editable={editable}
                 onEditEmail={(mid) => openMail(mid)}
                 onEditDelay={(secs) => editDelay(step.id, secs)}
@@ -544,9 +594,9 @@ function RemoveStepDialog({ step, waiting, title, onCancel, onConfirm }: {
 }
 
 function StepBlock({
-  step, stat, issues, mailTitle, sendsAt, editable, onEditEmail, onEditDelay, onRemove, onSetStatus,
+  step, stat, issues, mailTitle, sendsAt, event, editable, onEditEmail, onEditDelay, onRemove, onSetStatus,
 }: {
-  step: FlowStep; stat?: StepStat; issues: string[]; mailTitle: string; sendsAt?: number; editable: boolean;
+  step: FlowStep; stat?: StepStat; issues: string[]; mailTitle: string; sendsAt?: number; event?: boolean; editable: boolean;
   onEditEmail: (mailId: number) => void; onEditDelay: (seconds: number) => void; onRemove: () => void;
   onSetStatus: (status: "draft" | "live") => void;
 }) {
@@ -621,7 +671,7 @@ function StepBlock({
           </div>
         </div>
       </Card>
-      {sendsAt !== undefined ? <div className="mt-1 pl-1 text-[0.7rem] text-muted-foreground"><Zap size={10} className="mr-0.5 inline" /> {sendsAtLabel(sendsAt)}</div> : null}
+      {sendsAt !== undefined ? <div className="mt-1 pl-1 text-[0.7rem] text-muted-foreground"><Zap size={10} className="mr-0.5 inline" /> {sendsAtLabel(sendsAt, event)}</div> : null}
     </div>
   );
 }
@@ -692,15 +742,17 @@ function emailTitle(step: FlowStep, mails: MailLite[]): string {
 }
 
 /** "Day 0" for an email sent on entry, "Day 3", or hours for sub-day waits. */
-function sendsAtLabel(seconds: number): string {
-  if (seconds === 0) return "Day 0, when they subscribe";
+function sendsAtLabel(seconds: number, event?: boolean): string {
+  const when = event ? "the event arrives" : "they subscribe";
+  if (seconds === 0) return `Day 0, when ${when}`;
   if (seconds % 86400 === 0) return `Day ${seconds / 86400}`;
-  return `${humanDelay(seconds)} after they subscribe`;
+  return `${humanDelay(seconds)} after ${when}`;
 }
 
 /** The list line for a flow in the list view. */
 function triggerLabel(f: Flow, audiences: { id: string; name: string }[]): string {
-  const id = parse<{ audience_id?: string | null }>(f.trigger_config, {}).audience_id;
-  const name = audiences.find((a) => a.id === id)?.name;
+  const cfg = parse<{ audience_id?: string | null; event?: string }>(f.trigger_config, {});
+  const name = audiences.find((a) => a.id === cfg.audience_id)?.name;
+  if (f.trigger_type === "api_event") return `When ${cfg.event || "an event"} arrives${name ? ` for a subscriber of ${name}` : ""}`;
   return name ? `When someone subscribes to ${name}` : "When someone subscribes";
 }

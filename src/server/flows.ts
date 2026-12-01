@@ -49,9 +49,13 @@
  * email / delay(duration) / end, chained linearly. Not yet built — multi-branch
  * splits (the schema's `kind` CHECK and this engine would both need `split`),
  * delay "at time of day" / weekday windows, per-contact timezones, frequency
- * capping across campaigns, `date_anniversary` / `api_event` triggers (schema
- * allows them; only `subscribed` enrolls here), and a back-populate of past
- * contacts. The canvas UI is a later change; this is the engine under it.
+ * capping across campaigns, a `date_anniversary` trigger (the schema allows it;
+ * nothing enrolls into it yet), and a back-populate of past contacts.
+ *
+ * Two triggers enroll: `subscribed` (a contact confirms) and `api_event`
+ * (another system posts an event naming a contact, `POST /api/events`). An
+ * event carries per-recipient data, kept on the enrollment and filled into
+ * each email at send time (src/server/event-data.ts).
  */
 import { query, get, run } from "./db";
 
@@ -120,12 +124,37 @@ export interface SubscribedTrigger {
 }
 const DEFAULT_CONSENT_SOURCES = ["signup_form", "manual"];
 
+/** Trigger config of an `api_event` flow: which event enrolls, and from which list. */
+export interface EventTrigger {
+  /** Only contacts on this audience (list). Omit / null = any audience. */
+  audience_id?: string | null;
+  /** The event name a caller posts, e.g. "monthly_ideas". */
+  event?: string;
+}
+
+/** What an event name may be: letters, digits, `_ . : -`, up to 100 characters. */
+export const EVENT_NAME_RE = /^[A-Za-z0-9_.:-]{1,100}$/;
+
 /** Merge-value snapshot carried for an enrollment's sends. */
 export interface MergeSnapshot {
   first_name?: string;
   last_name?: string;
   email: string;
 }
+
+/** The event an `api_event` enrollment came from, with its per-recipient data. */
+export interface EnrollmentEvent {
+  id?: string;
+  name: string;
+  data: Record<string, unknown>;
+}
+
+/**
+ * An enrollment's `trigger_payload`: the merge snapshot, plus the event for an
+ * `api_event` enrollment. Payloads written before events existed are a bare
+ * MergeSnapshot and read the same.
+ */
+export type TriggerPayload = MergeSnapshot & { event?: EnrollmentEvent };
 
 /**
  * What the engine needs from the outside world. Injected so the engine is
@@ -137,7 +166,7 @@ export interface FlowDeps {
   /**
    * Book a wake for this enrollment at `dueAt`, carrying `wakeSeq`. Returns
    * false when no scheduler is available (no queue / wrong host / enqueue
-   * failed). A false return is NOT swallowed: `enrollOnSubscribed` deletes the
+   * failed). A false return is NOT swallowed: enrollment (`enrollOne`) deletes the
    * just-created row (no phantom waiter), and `park` throws so the queue
    * redelivers the current job to retry. (A Workers-for-Platforms app can't own
    * a cron trigger, so there is no in-app sweep to recover a dropped wake;
@@ -163,8 +192,17 @@ export interface FlowDeps {
     contactId: string;
     contact: MergeSnapshot;
     idempotencyKey: string;
-  }) => Promise<{ ok: true; id: string } | { ok: false; error: string; skip?: boolean }>;
+    /** The event's data, for an enrollment an event started; undefined otherwise. */
+    data?: Record<string, unknown>;
+  }) => Promise<SendResult>;
 }
+
+/**
+ * `exit` means this person can't get this email at all (the event's data no
+ * longer fills it): the enrollment exits with that reason rather than sending
+ * a half-filled email or skipping on to the next one.
+ */
+export type SendResult = { ok: true; id: string } | { ok: false; error: string; skip?: boolean; exit?: string };
 
 // ── Pure helpers (no DB) ────────────────────────────────────────────────────
 
@@ -279,6 +317,27 @@ export async function stepStats(flowId: string): Promise<Record<string, StepStat
   return out;
 }
 
+/** Live `api_event` flows listening for this event name. */
+export async function eventFlows(name: string): Promise<Flow[]> {
+  return (await query(
+    `SELECT ${FLOW_COLS} FROM flows
+      WHERE status = 'live' AND trigger_type = 'api_event' AND json_extract(trigger_config, '$.event') = ?
+      ORDER BY created_at`,
+    [name],
+  )) as unknown as Flow[];
+}
+
+/** The mails a flow's email steps send (drafts included: they go live while people wait). */
+export async function flowMailIds(flowId: string): Promise<number[]> {
+  const ids: number[] = [];
+  for (const s of await stepsOf(flowId)) {
+    if (s.kind !== "email" || s.deleted_at) continue;
+    const id = parseConfig<EmailConfig>(s.config)?.mail_id;
+    if (id) ids.push(Number(id));
+  }
+  return ids;
+}
+
 /** Whether anyone has ever entered this flow (the trigger's list is fixed from then on). */
 export async function hasEnrollments(flowId: string): Promise<boolean> {
   return !!(await get(`SELECT 1 AS x FROM flow_enrollments WHERE flow_id = ? LIMIT 1`, [flowId]));
@@ -294,6 +353,14 @@ export async function setTriggerAudience(flowId: string, audienceId: string): Pr
     now(),
     flowId,
   ]);
+}
+
+/** Rename the event an `api_event` flow listens for, keeping its other trigger settings. */
+export async function setTriggerEvent(flowId: string, event: string): Promise<void> {
+  const flow = await getFlow(flowId);
+  if (!flow) return;
+  const trig = parseConfig<EventTrigger>(flow.trigger_config) ?? {};
+  await run(`UPDATE flows SET trigger_config = ?, updated_at = ? WHERE id = ?`, [JSON.stringify({ ...trig, event }), now(), flowId]);
 }
 
 export async function renameFlow(flowId: string, name: string): Promise<void> {
@@ -463,14 +530,14 @@ export async function insertStep(
 }
 
 /** Live email steps and the flow each belongs to, keyed by mail id. */
-export async function flowEmails(): Promise<Map<number, { id: string; name: string }>> {
+export async function flowEmails(): Promise<Map<number, { id: string; name: string; trigger_type: TriggerType }>> {
   const rows = (await query(
-    `SELECT json_extract(s.config, '$.mail_id') AS mail_id, f.id AS id, f.name AS name
+    `SELECT json_extract(s.config, '$.mail_id') AS mail_id, f.id AS id, f.name AS name, f.trigger_type AS trigger_type
        FROM flow_steps s JOIN flows f ON f.id = s.flow_id
       WHERE s.kind = 'email' AND s.deleted_at IS NULL`,
-  )) as unknown as { mail_id: number | null; id: string; name: string }[];
-  const out = new Map<number, { id: string; name: string }>();
-  for (const r of rows) if (r.mail_id != null) out.set(Number(r.mail_id), { id: r.id, name: r.name });
+  )) as unknown as { mail_id: number | null; id: string; name: string; trigger_type: TriggerType }[];
+  const out = new Map<number, { id: string; name: string; trigger_type: TriggerType }>();
+  for (const r of rows) if (r.mail_id != null) out.set(Number(r.mail_id), { id: r.id, name: r.name, trigger_type: r.trigger_type });
   return out;
 }
 
@@ -589,52 +656,123 @@ export async function enrollOnSubscribed(
     const allowed = trig.consent_sources ?? DEFAULT_CONSENT_SOURCES;
     if (!allowed.includes(contact.consent_source)) continue;
 
-    // Re-entry: look at the most recent prior journey for this (flow, contact).
-    const prior = (await get(
-      `SELECT state, updated_at FROM flow_enrollments
-         WHERE flow_id = ? AND contact_id = ? ORDER BY entered_at DESC LIMIT 1`,
-      [flow.id, contact.id],
-    )) as { state: string; updated_at: string } | null;
-    if (prior?.state === "waiting") continue; // already live in this flow
-    const priorEndedMs = prior ? Date.parse(prior.updated_at) : null;
-    if (!reentryAllows(flow.reentry, flow.reentry_after_seconds, priorEndedMs, nowMs)) continue;
-
-    const steps = await stepsOf(flow.id);
-    const entry = resolveLiveStep(new Map(steps.map((s) => [s.id, s])), flow.entry_step_id);
-    if (!entry) continue; // misconfigured; validateFlow blocks turn-on, but guard anyway
-
-    const id = uid("enr");
-    const payload = JSON.stringify({
+    const payload: TriggerPayload = {
       first_name: contact.first_name ?? "",
       last_name: contact.last_name ?? "",
       email: contact.email,
-    } satisfies MergeSnapshot);
-    try {
-      // The unique index idx_enroll_active makes a concurrent double-enroll
-      // (two confirms racing) insert once; the second throws and is skipped.
-      await run(
-        `INSERT INTO flow_enrollments (id, flow_id, contact_id, state, current_step_id, due_at, wake_seq, trigger_payload)
-         VALUES (?, ?, ?, 'waiting', ?, ?, 0, ?)`,
-        [id, flow.id, contact.id, entry.id, new Date(nowMs).toISOString(), payload],
-      );
-    } catch {
-      continue; // already enrolled (unique index)
-    }
-    // Book the first wake. If it can't be booked (no managed queue, or a
-    // transient enqueue failure), DELETE the row we just wrote rather than leave
-    // a phantom `waiting` enrollment: with no sweep in a Workers-for-Platforms
-    // app to recover it (dispatch-namespace workers can't own a cron trigger),
-    // the row would otherwise block re-enrollment forever under the
-    // idx_enroll_active unique index. The welcome just doesn't start this time;
-    // on a deployed app the queue is present and this is a rare transient.
-    const booked = await deps.scheduleWake(id, 0, new Date(nowMs).toISOString());
-    if (!booked) {
-      await run(`DELETE FROM flow_enrollments WHERE id = ?`, [id]);
-      continue;
-    }
-    enrolled.push(id);
+    };
+    const r = await enrollOne(flow, contact.id, payload, null, nowMs, deps);
+    if ("id" in r) enrolled.push(r.id);
   }
   return enrolled;
+}
+
+/**
+ * The contact an event names, on the flow's list: the subscribed row first
+ * when the flow listens to any list. Null when there is none. Never creates
+ * or subscribes anyone: an event enrolls people who already said yes.
+ */
+export async function eventContact(
+  flow: Flow,
+  email: string,
+): Promise<{ id: string; status: string; first_name: string; last_name: string; email: string } | null> {
+  const audienceId = parseConfig<EventTrigger>(flow.trigger_config)?.audience_id ?? null;
+  return (await get(
+    `SELECT id, status, first_name, last_name, email FROM contacts
+      WHERE email = ? AND (? IS NULL OR audience_id = ?)
+      ORDER BY (status = 'subscribed') DESC, created_at LIMIT 1`,
+    [email.trim().toLowerCase(), audienceId, audienceId],
+  )) as { id: string; status: string; first_name: string; last_name: string; email: string } | null;
+}
+
+/**
+ * Enroll one contact into one `api_event` flow, with the event's data. The
+ * caller has already checked the data fills every email (POST /api/events).
+ * Only a subscribed contact enters; anyone else is skipped with their status
+ * as the reason. A repeated event id for the same flow and contact enrolls
+ * once, whenever it arrives again.
+ */
+export async function enrollOnEvent(
+  flow: Flow,
+  contact: { id: string; status: string; first_name: string; last_name: string; email: string } | null,
+  event: EnrollmentEvent,
+  deps: FlowDeps,
+): Promise<{ id: string } | { skipped: string }> {
+  if (!contact) return { skipped: "not_found" };
+  if (contact.status !== "subscribed") return { skipped: contact.status }; // pending | unsubscribed | bounced
+  const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
+  const payload: TriggerPayload = {
+    first_name: contact.first_name ?? "",
+    last_name: contact.last_name ?? "",
+    email: contact.email,
+    event: { ...(event.id ? { id: event.id } : {}), name: event.name, data: event.data },
+  };
+  return enrollOne(flow, contact.id, payload, event.id ?? null, nowMs, deps);
+}
+
+/**
+ * Put one contact at a flow's first step, respecting re-entry and the one
+ * live journey per (flow, contact), and book the first wake. Returns the new
+ * enrollment id, or why nobody entered.
+ */
+async function enrollOne(
+  flow: Flow,
+  contactId: string,
+  payload: TriggerPayload,
+  eventId: string | null,
+  nowMs: number,
+  deps: FlowDeps,
+): Promise<{ id: string } | { skipped: string }> {
+  const duplicate = async () =>
+    !!eventId &&
+    !!(await get(`SELECT 1 AS x FROM flow_enrollments WHERE flow_id = ? AND contact_id = ? AND event_id = ? LIMIT 1`, [
+      flow.id,
+      contactId,
+      eventId,
+    ]));
+  if (await duplicate()) return { skipped: "duplicate_event" };
+
+  // Re-entry: look at the most recent prior journey for this (flow, contact).
+  const prior = (await get(
+    `SELECT state, updated_at FROM flow_enrollments
+       WHERE flow_id = ? AND contact_id = ? ORDER BY entered_at DESC LIMIT 1`,
+    [flow.id, contactId],
+  )) as { state: string; updated_at: string } | null;
+  if (prior?.state === "waiting") return { skipped: "already_in_flow" };
+  const priorEndedMs = prior ? Date.parse(prior.updated_at) : null;
+  if (!reentryAllows(flow.reentry, flow.reentry_after_seconds, priorEndedMs, nowMs)) return { skipped: "reentry" };
+
+  const steps = await stepsOf(flow.id);
+  const entry = resolveLiveStep(new Map(steps.map((s) => [s.id, s])), flow.entry_step_id);
+  if (!entry) return { skipped: "no_first_step" }; // misconfigured; validateFlow blocks turn-on, but guard anyway
+
+  const id = uid("enr");
+  try {
+    // The unique index idx_enroll_active makes a concurrent double-enroll
+    // (two confirms racing) insert once; the second throws and is skipped.
+    // idx_enroll_event does the same for one event id posted twice at once.
+    await run(
+      `INSERT INTO flow_enrollments (id, flow_id, contact_id, state, current_step_id, due_at, wake_seq, trigger_payload, event_id)
+       VALUES (?, ?, ?, 'waiting', ?, ?, 0, ?, ?)`,
+      [id, flow.id, contactId, entry.id, new Date(nowMs).toISOString(), JSON.stringify(payload), eventId],
+    );
+  } catch {
+    return { skipped: (await duplicate()) ? "duplicate_event" : "already_in_flow" };
+  }
+  // Book the first wake. If it can't be booked (no managed queue, or a
+  // transient enqueue failure), DELETE the row we just wrote rather than leave
+  // a phantom `waiting` enrollment: with no sweep in a Workers-for-Platforms
+  // app to recover it (dispatch-namespace workers can't own a cron trigger),
+  // the row would otherwise block re-enrollment forever under the
+  // idx_enroll_active unique index. The welcome just doesn't start this time;
+  // on a deployed app the queue is present and this is a rare transient.
+  // Deleted, an event's id is free again, so the caller's retry can enroll.
+  const booked = await deps.scheduleWake(id, 0, new Date(nowMs).toISOString());
+  if (!booked) {
+    await run(`DELETE FROM flow_enrollments WHERE id = ?`, [id]);
+    return { skipped: "not_scheduled" };
+  }
+  return { id };
 }
 
 // ── The wake: advance one enrollment ────────────────────────────────────────
@@ -702,7 +840,9 @@ export async function runWake(enrollmentId: string, wakeSeq: number, deps: FlowD
   // the wake_seq check above.
   const steps = await stepsOf(enr.flow_id);
   const byId = new Map(steps.map((s) => [s.id, s]));
-  const merge = parseConfig<MergeSnapshot>(enr.trigger_payload) ?? { email: "" };
+  const merge = parseConfig<TriggerPayload>(enr.trigger_payload) ?? { email: "" };
+  // An event's data, or undefined for an enrollment no event started.
+  const data = merge.event ? (merge.event.data ?? {}) : undefined;
   let currentId: string | null = enr.current_step_id;
   let sent = 0;
 
@@ -740,8 +880,14 @@ export async function runWake(enrollmentId: string, wakeSeq: number, deps: FlowD
           const to: MergeSnapshot = { first_name: contact.first_name, last_name: contact.last_name, email: contact.email || merge.email };
           // One stable key across every attempt at this step, so a retry after
           // a lost response dedupes at the provider instead of mailing twice.
-          const res = await deps.send({ mailId: cfg.mail_id, contactId: enr.contact_id, contact: to, idempotencyKey: `flow-${enr.id}-${step.id}` });
-          if (!res.ok && res.skip) {
+          const res = await deps.send({ mailId: cfg.mail_id, contactId: enr.contact_id, contact: to, idempotencyKey: `flow-${enr.id}-${step.id}`, data });
+          if (!res.ok && res.exit) {
+            // Retrying can't fill what the event never sent, and the next email
+            // was written to follow this one: this person leaves the flow.
+            await recordEvent(enr.id, step.id, "failed", res.error.slice(0, 300));
+            await exit(enr.id, res.exit);
+            return { acted: true, sent, state: "exited" };
+          } else if (!res.ok && res.skip) {
             await recordEvent(enr.id, step.id, "skipped", res.error.slice(0, 300));
           } else if (!res.ok) {
             // A send that failed is not skipped forward (that silently loses an
@@ -909,6 +1055,7 @@ export const FLOWS_DDL = [
     wake_seq INTEGER NOT NULL DEFAULT 0,
     trigger_payload TEXT NOT NULL DEFAULT '{}',
     exit_reason TEXT,
+    event_id TEXT,
     entered_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
   )`,
@@ -931,4 +1078,11 @@ export const FLOWS_DDL = [
 /** Columns added after the tables first shipped; run through addColumns, after FLOWS_DDL. */
 export const FLOWS_COLUMNS = [
   `ALTER TABLE flow_steps ADD COLUMN status TEXT NOT NULL DEFAULT 'live' CHECK (status IN ('draft','live'))`,
+  `ALTER TABLE flow_enrollments ADD COLUMN event_id TEXT`,
+];
+
+/** Indexes on FLOWS_COLUMNS, so they run once those columns exist. */
+export const FLOWS_INDEXES = [
+  // One enrollment per event id, per flow and contact: a caller's retry of an event enrolls once.
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_enroll_event ON flow_enrollments(flow_id, contact_id, event_id) WHERE event_id IS NOT NULL`,
 ];

@@ -198,6 +198,69 @@ CRM, and people who unsubscribed here are never re-imported.
 Without `CRM_APP_ID` neither route exists and the app behaves as a single
 install.
 
+### Automations started by an event
+
+An automation can start when another system sends an event naming one of your
+subscribers, with data for that person's emails: a platform sending each
+member their ideas for the month, a shop sending each customer the products
+picked for them. Create one in **Automations → New automation → Started by an
+event** and give it an event name, then post events to it:
+
+```bash
+curl -X POST https://<your-app>/api/events \
+  -H "content-type: application/json" \
+  -d '{
+    "id": "ideas-2026-12-ana",
+    "email": "ana@example.com",
+    "event": "monthly_ideas",
+    "data": {
+      "month": "December",
+      "ideas": [
+        { "title": "Weekly digest for clients", "body": "Send a Friday summary.", "url": "https://example.com/i/1" },
+        { "title": "Late invoice reminders", "body": "Nudge after 7 days.", "url": "https://example.com/i/2" }
+      ]
+    }
+  }'
+```
+
+The route isn't public: send it with the same credentials as any other call to
+the app's API.
+
+- **Only existing subscribers enter.** The contact must already be subscribed
+  to the automation's list. An event never creates or subscribes anyone; an
+  unknown, pending, unsubscribed or bounced address is skipped, and the
+  response says so for each automation (`enrolled`, or `skipped` with a
+  reason such as `not_found`, `unsubscribed` or `duplicate_event`).
+- **Safe to retry.** A repeated `id` enrolls a contact once per automation.
+  Each new event starts a new journey once the person's last one has ended
+  (`already_in_flow` while it hasn't).
+- **All or nothing.** The data is checked against every email of every
+  automation listening for the event before anyone enrolls. A gap is a `422`
+  naming each missing or wrong value, e.g. `ideas[1].url`.
+  `GET /api/flows/:id/fields` lists what an automation's emails use, with a
+  complete example `data` to start from.
+- **No half-filled email.** If an email is edited later and the data no longer
+  fills it, that person leaves the automation (`missing_data`) instead of
+  getting raw tags. For the same reason an issue that uses event data can't be
+  sent to a list.
+
+In the emails, use the event's data like this:
+
+| Write | Does |
+|-------|------|
+| `{{month}}`, `{{product.title}}` | A value from `data`, as plain text |
+| A block's **Repeat for each** `ideas` | Repeats the block once per item of the list. Consecutive blocks with the same list repeat together, so a heading, its text and its button make one card per idea |
+| `{{title}}` inside a repeated block | The item's own value. Inside a repeat, names refer to the item only |
+| `{{@root.month}}` inside a repeated block | A top-level value |
+| `{{.}}` inside a repeated block | The item itself, for a list of plain strings |
+| A block's **Show if** / **Hide if** `discount` | Keeps the block only when the value is set / not set. Empty, `false`, `0` and an empty list count as not set |
+| `{{contact.first_name}}`, `{{contact.email}}` | The reader, filled by the app |
+
+In an HTML block the same works as attributes: `data-each="ideas"`,
+`data-if="discount"`, `data-unless="discount"`. The editor's preview and test
+sends fill in example values. Merge tags such as `{{first_name|there}}` keep
+working, and a value a subscriber typed is never read as one of these tags.
+
 ## Deploy (Clawnify)
 
 ```bash
@@ -227,6 +290,7 @@ src/
     markdown.ts      — email-safe Markdown → HTML
     types.ts         — Mail, Template, Settings, Contact types
     mail-ops.ts      the editing ops both assistants use (edit, style, design…)
+    variables.ts     per-recipient data syntax: values, repeats, conditions
   server/
     index.ts         — Hono API (mails, templates, settings, audiences,
                        subscribe/confirm/unsubscribe, widget, generate, send)
@@ -234,6 +298,8 @@ src/
     sending.ts       — the send engine: per-recipient deliveries, batches, resume
     events.ts        — what bounces, complaints, opens and clicks change
     render.ts        — mail + tokens → email-safe inlined HTML
+    flows.ts         automations: enrollment, waits, sends (subscribe or event)
+    event-data.ts    fills an automation email with its event's data
     ai.ts            — OpenRouter generation
     sources.ts       Sources (GitHub repos in Settings): recent commits, search
     providers/       — EmailProvider interface (send-only) + adapters
