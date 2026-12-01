@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { isLate, statusTone, whenLabel } from "../lib/status";
 import { DeliveryStats } from "./delivery-stats";
+import { MailTitle } from "./mail-title";
 
 export function Editor({ mailId, onBack }: { mailId: number; onBack: () => void }) {
   const store = useStore();
@@ -315,7 +316,7 @@ export function Editor({ mailId, onBack }: { mailId: number; onBack: () => void 
               To inactive subscribers
             </Badge>
           ) : null}
-          <span className="max-w-[260px] truncate font-medium">{mail.title || "Untitled"}</span>
+          <span className="max-w-[260px] truncate font-medium"><MailTitle title={mail.title} /></span>
           <span className="text-xs text-muted-foreground">{saved ? "Saved" : "Saving…"}</span>
           {mail.status === "scheduled" ? (
             <>
@@ -465,7 +466,7 @@ function InboxLine({ mail, eventMail, onPreheader }: { mail: Mail; eventMail: bo
     <div className="mb-4 rounded-md bg-card p-3 text-sm shadow-edge">
       <div className="flex items-baseline gap-3">
         <span className="w-24 shrink-0 text-muted-foreground">Subject</span>
-        <span className="truncate font-medium">{mail.title || "Untitled"}</span>
+        <span className="truncate font-medium"><MailTitle title={mail.title} /></span>
       </div>
       <label className="mt-2 flex items-center gap-3">
         <span className="w-24 shrink-0 text-muted-foreground">Preview text</span>
