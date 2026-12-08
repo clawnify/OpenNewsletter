@@ -304,7 +304,7 @@ export function Editor({ mailId, onBack }: { mailId: number; onBack: () => void 
 
   return (
     <div className="flex h-full min-w-0 flex-col" onClick={() => !selectMode && setSelected(null)}>
-      <header className="relative flex h-14 shrink-0 items-center gap-3 border-b border-border bg-background px-4">
+      <header className="relative flex h-10 shrink-0 items-center gap-3 border-b border-border bg-background px-4">
         <Button variant="ghost" size="icon" onClick={onBack} aria-label="Back"><ArrowLeft size={18} /></Button>
         <div className="flex items-center gap-2 text-sm">
           <Badge variant="secondary">{mail.flow ? "Automation email" : "Mail"}</Badge>

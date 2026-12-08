@@ -122,10 +122,10 @@ function FlowsList({ onOpen }: { onOpen: (id: string) => void }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-border px-6">
-        <div>
-          <h1 className="text-[1.375rem] font-semibold tracking-[-0.01em]">Automations</h1>
-          <p className="text-sm text-muted-foreground">Emails that send themselves when someone subscribes, or when another system sends an event.</p>
+      <header className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h1 className="text-sm font-semibold">Automations</h1>
+          <p className="truncate text-[0.8125rem] text-muted-foreground">Emails that send themselves when someone subscribes, or when another system sends an event.</p>
         </div>
         <Button onClick={() => setLibrary(true)}>
           <Plus size={16} /> New automation
@@ -410,7 +410,7 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4">
+      <header className="flex h-10 shrink-0 items-center gap-3 border-b border-border px-4">
         <button className="inline-flex size-8 items-center justify-center rounded-[0.5rem] text-muted-foreground hover:bg-muted" onClick={onBack} aria-label="Back">
           <ChevronLeft size={18} />
         </button>
@@ -420,7 +420,7 @@ function FlowDetailView({ id, onBack, openMail }: { id: string; onBack: () => vo
             onKeyDown={(e) => { if (e.key === "Enter") rename((e.target as HTMLInputElement).value); if (e.key === "Escape") setRenaming(false); }} />
         ) : (
           <button className="group flex items-center gap-1.5" onClick={() => setRenaming(true)}>
-            <h1 className="text-[1.05rem] font-semibold tracking-[-0.01em]">{flow.name}</h1>
+            <h1 className="text-sm font-semibold">{flow.name}</h1>
             <Pencil size={13} className="text-muted-foreground opacity-0 transition group-hover:opacity-100" />
           </button>
         )}

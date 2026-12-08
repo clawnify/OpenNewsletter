@@ -25,10 +25,10 @@ export function MailsView({ openMail }: { openMail: (id: number) => void }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-border px-6">
-        <div>
-          <h1 className="text-[1.375rem] font-semibold tracking-[-0.01em]">Mail</h1>
-          <p className="text-sm text-muted-foreground">Draft, design, and send your newsletter.</p>
+      <header className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h1 className="text-sm font-semibold">Mail</h1>
+          <p className="truncate text-[0.8125rem] text-muted-foreground">Draft, design, and send your newsletter.</p>
         </div>
         <Button onClick={() => setPicking(true)}>
           <Plus size={16} /> New mail

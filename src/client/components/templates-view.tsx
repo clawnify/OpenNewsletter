@@ -33,8 +33,8 @@ export function TemplatesView({ openMail }: { openMail: (id: number) => void }) 
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-4 border-b border-border px-6">
-        <h1 className="text-[1.375rem] font-semibold tracking-[-0.01em]">Templates</h1>
+      <header className="flex h-10 shrink-0 items-center gap-4 border-b border-border px-4">
+        <h1 className="text-sm font-semibold">Templates</h1>
         <Tabs value={tab} onValueChange={(v) => setTab(v as "library" | "saved")}>
           <TabsList variant="line">
             <TabsTrigger value="library">Library</TabsTrigger>
