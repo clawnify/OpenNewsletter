@@ -43,6 +43,9 @@ type Env = {
     // "Turn on delivery tracking" stores.
     RESEND_WEBHOOK_SECRET?: string;
     OPENROUTER_API_KEY?: string;
+    // Set by the platform next to the key: OpenRouter's EU address when the
+    // workspace keeps its AI processing in the EU, the global one otherwise.
+    OPENROUTER_BASE_URL?: string;
     NEWSLETTER_MODEL?: string;
     GITHUB_TOKEN?: string;
     // Set by the platform when this app is installed next to a CRM (bundle
@@ -167,6 +170,7 @@ app.post("/api/chat", async (c) => {
   const repos = sources.map((s) => s.repo);
   return streamNewsletterChat({
     apiKey: env.OPENROUTER_API_KEY,
+    baseURL: env.OPENROUTER_BASE_URL,
     model: env.NEWSLETTER_MODEL,
     messages: body.messages,
     context: body.context,

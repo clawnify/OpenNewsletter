@@ -7,6 +7,12 @@
 
 const DEFAULT_MODEL = "~anthropic/claude-sonnet-latest";
 
+/** OpenRouter's address for this workspace: the platform sets OPENROUTER_BASE_URL
+ *  to the EU address when the workspace keeps its AI processing in the EU. The
+ *  fallback is for running outside Clawnify only. */
+const baseUrl = (env: Record<string, string>) =>
+  (env.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+
 export interface GenInput {
   prompt: string;
   /** Optional steer: publication name, audience, tone. */
@@ -46,7 +52,7 @@ export async function generateDraft(env: Record<string, string>, input: GenInput
   }
   userParts.push(`Instruction: ${input.prompt}`);
 
-  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+  const res = await fetch(`${baseUrl(env)}/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -88,7 +94,7 @@ export async function completeText(env: Record<string, string>, system: string, 
   const apiKey = env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("AI generation unavailable: OPENROUTER_API_KEY is not set.");
   const model = env.NEWSLETTER_MODEL || DEFAULT_MODEL;
-  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+  const res = await fetch(`${baseUrl(env)}/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -158,7 +164,7 @@ Content rules by type:
     .filter(Boolean)
     .join("\n\n");
 
-  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+  const res = await fetch(`${baseUrl(env)}/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -223,7 +229,7 @@ export async function generateField(env: Record<string, string>, input: FieldInp
     .filter(Boolean)
     .join("\n");
 
-  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+  const res = await fetch(`${baseUrl(env)}/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
