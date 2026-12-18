@@ -167,6 +167,8 @@ function readerTools(readers: MailReaders) {
 /** Stream a chat turn as a UI-message stream response for `useChat`. */
 export async function streamNewsletterChat(opts: {
   apiKey: string;
+  /** OPENROUTER_BASE_URL: the workspace's data region. Unset uses the global host. */
+  baseURL?: string;
   model?: string;
   messages: UIMessage[];
   context?: ChatContext;
@@ -174,7 +176,7 @@ export async function streamNewsletterChat(opts: {
   github?: { repos: string[]; token?: string };
   readers?: MailReaders;
 }): Promise<Response> {
-  const openrouter = createOpenRouter({ apiKey: opts.apiKey });
+  const openrouter = createOpenRouter({ apiKey: opts.apiKey, baseURL: opts.baseURL });
   const repos = opts.github?.repos || [];
   const tools = {
     ...NEWSLETTER_TOOLS,
