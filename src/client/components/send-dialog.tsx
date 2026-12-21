@@ -103,7 +103,7 @@ export function SendDialog({ mail, onClose, onSent }: { mail: Mail; onClose: () 
 
         {!connected ? (
           <p className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">
-            Connect Resend first — add <code>RESEND_API_KEY</code> in your Clawnify environment.
+            Connect Resend first, in Settings → Integrations.
           </p>
         ) : (
           <div className="space-y-4">

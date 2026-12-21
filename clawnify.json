@@ -74,7 +74,6 @@
     "optional": [
       "OPENROUTER_API_KEY",
       "GITHUB_TOKEN",
-      "RESEND_API_KEY",
       "RESEND_WEBHOOK_SECRET",
       "NEWSLETTER_MODEL",
       "CRM_APP_ID"

@@ -2,7 +2,8 @@
 # In production (deployed via Clawnify) these are injected automatically
 # from your org's API keys / environment variables — see README.
 
-# Required: send newsletters via Resend (https://resend.com/api-keys)
+# Required to send outside Clawnify (https://resend.com/api-keys). On Clawnify,
+# connect Resend in Settings → Integrations instead.
 RESEND_API_KEY=re_xxxxxxxxxxxxxxxxxxxx
 
 # Required for AI generation (https://openrouter.ai/keys)
