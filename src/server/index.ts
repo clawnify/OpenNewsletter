@@ -35,7 +35,8 @@ type Env = {
     DB: D1Database;
     UPLOADS?: R2Bucket;
     // Injected by Clawnify when the org connects Resend in the dashboard —
-    // read via @clawnify/connections. RESEND_API_KEY wins as a BYO fallback.
+    // read via @clawnify/connections. RESEND_API_KEY serves only an app with no
+    // connection (outside Clawnify).
     CREDENTIALS?: CredentialBinding;
     CLAWNIFY_ORG_ID?: string;
     RESEND_API_KEY?: string;

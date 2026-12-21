@@ -269,11 +269,10 @@ working, and a value a subscriber typed is never read as one of these tags.
 npx clawnify deploy
 ```
 
-`clawnify.json` declares the env contract:
+Sending goes through the workspace's Resend integration (Settings → Integrations), so the app takes no Resend key on Clawnify; `RESEND_API_KEY` is for running it outside Clawnify. `clawnify.json` declares the rest of the env contract:
 
 | Env | Required | Purpose |
 |-----|----------|---------|
-| `RESEND_API_KEY` | for sending | Your own key — delivery only; contacts stay in D1 |
 | `OPENROUTER_API_KEY` | no | The editor's own assistant, when the app runs outside Clawnify (on Clawnify the sidebar chat is the assistant) |
 | `GITHUB_TOKEN` | no | Private repos as Sources (Contents: read). Public repos work without it |
 | `NEWSLETTER_MODEL` | no | Override the generation model |

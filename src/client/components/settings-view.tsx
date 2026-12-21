@@ -77,7 +77,7 @@ export function SettingsView() {
 
       <section className="mt-6 space-y-2 rounded-md bg-card p-5 shadow-edge">
         <h2 className="text-sm font-semibold">Connections</h2>
-        <Status ok={!!status?.resend_connected} label="Resend" detail={status?.resend_connected ? "Connected" : "Connect Resend in your Clawnify dashboard (Settings → Integrations), or set RESEND_API_KEY"} />
+        <Status ok={!!status?.resend_connected} label="Resend" detail={status?.resend_connected ? "Connected" : "Connect Resend in your Clawnify dashboard (Settings → Integrations)"} />
         {/* Inside Clawnify the sidebar chat is the assistant, on the workspace's
             own model: this app's key matters only when it runs elsewhere. */}
         {!embedded ? (
