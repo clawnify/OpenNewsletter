@@ -7,7 +7,7 @@ INSERT INTO settings (id, publication_name, from_name, default_audience_id, foot
 INSERT INTO contacts (id, audience_id, email, first_name, last_name, status, consent_source, consent_evidence) VALUES
   ('reader-maya', 'audience-customers', 'maya.lin@example.com', 'Maya', 'Lin', 'subscribed', 'manual', 'Fictional opt-in used only to demonstrate audience management.'),
   ('reader-claire', 'audience-customers', 'claire.bennett@example.com', 'Claire', 'Bennett', 'pending', 'manual', ''),
-  ('reader-lukas', 'audience-customers', 'lukas.weber@example.de', 'Lukas', 'Weber', 'unsubscribed', 'manual', 'Fictional unsubscribe example.');
+  ('reader-noor', 'audience-customers', 'noor.bakker@example.com', 'Noor', 'Bakker', 'unsubscribed', 'manual', 'Fictional unsubscribe example.');
 INSERT INTO mails (title, eyebrow, subtitle, byline_name, byline_date, blocks, audience_id, status) VALUES
   ('The desk mat is here', 'NEW IN THE SHOP', 'Four things for a tidier desk.', 'Northlight Supply', date('now'),
    '[{"id":"mat-title","type":"heading","level":1,"text":"The desk mat is here"},{"id":"mat-intro","type":"text","md":"The Merino Wool Desk Mat is in the shop for $54. It is 900 by 400 mm of 4 mm felt, with a rubber base that keeps it in place. It goes well with:"},{"id":"mat-list","type":"list","ordered":false,"items":["Anodized Keycap Set, $64. For Cherry MX layouts.","Matte Ceramic Mug, $28. Holds 12 oz.","Ripstop Field Tote, $68. Has a padded sleeve for a 16-inch laptop."]},{"id":"mat-close","type":"text","md":"US orders over $100 ship free."}]',
